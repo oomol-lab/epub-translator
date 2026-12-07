@@ -5,9 +5,30 @@ from ..utils import normalize_whitespace
 from .const import ID_KEY
 
 
-def normalize_text_in_element(text: str | None) -> str | None:
+def normalize_text_in_element(
+    text: str | None,
+    *,
+    keep_leading_newline_ws: bool = False,
+    keep_trailing_newline_ws: bool = False,
+) -> str | None:
     if text is None:
         return None
+    if not text.strip():
+        return None
+
+    # Strip indentation whitespace (containing newlines) adjacent to opening/closing tags
+    if not keep_leading_newline_ws:
+        stripped_left = text.lstrip()
+        leading_ws = text[: len(text) - len(stripped_left)]
+        if "\n" in leading_ws or "\r" in leading_ws:
+            text = stripped_left
+
+    if not keep_trailing_newline_ws:
+        stripped_right = text.rstrip()
+        trailing_ws = text[len(stripped_right) :]
+        if "\n" in trailing_ws or "\r" in trailing_ws:
+            text = stripped_right
+
     text = normalize_whitespace(text)
     if not text.strip():
         return None

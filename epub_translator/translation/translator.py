@@ -9,6 +9,7 @@ from ..epub import (
     MetadataContext,
     TocContext,
     Zip,
+    mark_mathml_manifest_items,
     read_metadata,
     read_toc,
     search_spine_paths,
@@ -17,8 +18,9 @@ from ..epub import (
 )
 from ..llm import LLM
 from ..xml import XMLLikeNode, deduplicate_ids_in_element, find_first
-from ..xml_translator import FillFailedEvent, SubmitKind, TranslationTask, XMLTranslator
+from ..xml_translator import FillFailedEvent, SubmitKind, TranslationStyle, TranslationTask, XMLTranslator
 from .epub_transcode import decode_metadata, decode_toc_list, encode_metadata, encode_toc_list
+from .math_render import render_latex_in_element
 from .punctuation import unwrap_french_quotes
 from .xml_interrupter import XMLInterrupter
 
@@ -51,6 +53,7 @@ def translate(
     fill_llm: LLM | None = None,
     on_progress: Callable[[float], None] | None = None,
     on_fill_failed: Callable[[FillFailedEvent], None] | None = None,
+    translation_style: TranslationStyle | bool | None = None,
 ) -> None:
     translation_llm = translation_llm or llm
     fill_llm = fill_llm or llm
@@ -80,6 +83,7 @@ def translate(
         total_chapters = sum(1 for _, _ in search_spine_paths(zip))
         toc_list, toc_context = read_toc(zip)
         metadata_fields, metadata_context = read_metadata(zip)
+        epub_version = toc_context.version
 
         # Calculate weights: TOC (5%), Metadata (5%), Chapters (90%)
         toc_has_items = len(toc_list) > 0
@@ -95,6 +99,8 @@ def translate(
         chapters_weight = 1.0 - toc_weight - metadata_weight
         progress_per_chapter = chapters_weight / total_chapters if total_chapters > 0 else 0
         current_progress = 0.0
+        pending_metadata = None
+        mathml_chapter_paths: set[Path] = set()
 
         for translated_elem, context in translator.translate_elements(
             concurrency=concurrency,
@@ -109,6 +115,7 @@ def translate(
                 metadata_fields=metadata_fields,
                 metadata_context=metadata_context,
                 submit=submit,
+                translation_style=translation_style,
             ),
         ):
             if context.element_type == _ElementType.TOC:
@@ -123,9 +130,7 @@ def translate(
 
             elif context.element_type == _ElementType.METADATA:
                 translated_elem = unwrap_french_quotes(translated_elem)
-                decoded_metadata = decode_metadata(translated_elem)
-                if context.metadata_context is not None:
-                    write_metadata(zip, decoded_metadata, context.metadata_context)
+                pending_metadata = decode_metadata(translated_elem)
 
                 current_progress += metadata_weight
                 if on_progress:
@@ -135,12 +140,25 @@ def translate(
                 if context.chapter_data is not None:
                     chapter_path, xml = context.chapter_data
                     deduplicate_ids_in_element(xml.element)
+                    has_mathml = render_latex_in_element(
+                        element=xml.element,
+                        use_mathml=(epub_version == 3),
+                        xml_node=xml,
+                    )
+                    if epub_version == 3 and has_mathml:
+                        mathml_chapter_paths.add(chapter_path)
                     with zip.replace(chapter_path) as target_file:
                         xml.save(target_file)
 
                 current_progress += progress_per_chapter
                 if on_progress:
                     on_progress(current_progress)
+
+        opf_changed = epub_version == 3 and mark_mathml_manifest_items(metadata_context, mathml_chapter_paths)
+        if pending_metadata is not None:
+            write_metadata(zip, pending_metadata, metadata_context)
+        elif opf_changed:
+            write_metadata(zip, [], metadata_context)
 
 
 def _generate_tasks_from_book(
@@ -150,6 +168,7 @@ def _generate_tasks_from_book(
     metadata_fields: list,
     metadata_context: MetadataContext,
     submit: SubmitKind,
+    translation_style: TranslationStyle | bool | None = None,
 ) -> Generator[TranslationTask[_ElementContext], None, None]:
     head_submit = submit
     if head_submit == SubmitKind.APPEND_BLOCK:
@@ -184,6 +203,7 @@ def _generate_tasks_from_book(
                     element_type=_ElementType.CHAPTER,
                     chapter_data=(chapter_path, xml),
                 ),
+                translation_style=translation_style,
             )
 
 

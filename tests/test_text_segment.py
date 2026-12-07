@@ -362,6 +362,97 @@ class TestEdgeCases(unittest.TestCase):
         self.assertIn("强调", result_str)
         self.assertIn("结束", result_str)
 
+    def test_adjacent_inline_tags_preserve_space(self):
+        """相邻内联标签之间的分隔空格应保留，避免单词粘连"""
+        root = fromstring("<p><b>hello</b> <i>world</i></p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b> <i>world</i>", result_str)
+
+    def test_br_boundary_preserves_space(self):
+        """换行符和 <br/> 标签边界的空格应保留"""
+        root = fromstring("<p>first line<br/> second line</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("first line", result_str)
+        self.assertIn("second line", result_str)
+        self.assertNotIn("linesecond", result_str)
+
+    def test_punctuation_after_inline_no_extra_space(self):
+        """内联标签后紧跟标点时不应额外插入空格"""
+        root = fromstring("<p><b>hello</b>.</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b>.", result_str)
+
+    def test_legacy_inline_tags_supported(self):
+        """传统 HTML 内联标签 tt/font/big/strike 应识别为内联元素并合并在同一段落中"""
+        root = fromstring("<p>start <tt>code</tt> <font>f</font> <big>b</big> <strike>s</strike> end</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<tt>code</tt>", result_str)
+        self.assertIn("<font>f</font>", result_str)
+        self.assertIn("<big>b</big>", result_str)
+        self.assertIn("<strike>s</strike>", result_str)
+
+    def test_newline_before_closing_punctuation_does_not_add_space(self):
+        """内联标签后紧跟换行+句点等闭合标点时不应插入空格"""
+        root = fromstring("<p><b>hello</b>\n.</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b>.", result_str)
+
+    def test_newline_inside_adjacent_inline_tags_preserves_word_separator(self):
+        """相邻内联标签内部边界处的换行符应保留为分隔空格"""
+        root_trailing = fromstring("<p><b>hello\n</b><i>world</i></p>")
+        segs_trailing = list(search_text_segments(root_trailing))
+        rebuilt_trailing = list(e for e, _ in combine_text_segments(segs_trailing))
+        self.assertEqual("".join(rebuilt_trailing[0].itertext()), "hello world")
+
+        root_leading = fromstring("<p><b>hello</b><i>\nworld</i></p>")
+        segs_leading = list(search_text_segments(root_leading))
+        rebuilt_leading = list(e for e, _ in combine_text_segments(segs_leading))
+        self.assertEqual("".join(rebuilt_leading[0].itertext()), "hello world")
+
+    def test_closing_quote_preserves_word_separator_and_opening_quote_suppresses(self):
+        """闭合直引号后的换行应保留空格，而开引号后的换行应抑制多余空格"""
+        root_closed = fromstring('<p><b>"hello"</b>\nworld</p>')
+        segs_closed = list(search_text_segments(root_closed))
+        rebuilt_closed = list(e for e, _ in combine_text_segments(segs_closed))
+        self.assertIn('<b>"hello"</b> world', tostring(rebuilt_closed[0], encoding="unicode"))
+
+        root_open = fromstring('<p><b>"</b>\nhello"</p>')
+        segs_open = list(search_text_segments(root_open))
+        rebuilt_open = list(e for e, _ in combine_text_segments(segs_open))
+        self.assertIn('<b>"</b>hello"', tostring(rebuilt_open[0], encoding="unicode"))
+
+    def test_sup_sub_boundaries_ignore_leading_newline(self):
+        """上下标内部开头的格式化换行不应被保留为空格"""
+        root_sup = fromstring("<p>x<sup>\n2</sup></p>")
+        segs_sup = list(search_text_segments(root_sup))
+        rebuilt_sup = list(e for e, _ in combine_text_segments(segs_sup))
+        self.assertEqual(tostring(rebuilt_sup[0], encoding="unicode"), "<p>x<sup>2</sup></p>")
+
+        root_nested_sub = fromstring("<p>x<sub><span>\n1</span></sub></p>")
+        segs_nested_sub = list(search_text_segments(root_nested_sub))
+        rebuilt_nested_sub = list(e for e, _ in combine_text_segments(segs_nested_sub))
+        self.assertEqual(tostring(rebuilt_nested_sub[0], encoding="unicode"), "<p>x<sub><span>1</span></sub></p>")
+
 
 if __name__ == "__main__":
     unittest.main()

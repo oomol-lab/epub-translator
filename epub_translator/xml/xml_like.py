@@ -84,8 +84,22 @@ class XMLLikeNode:
     def namespaces(self) -> list[str]:
         return list(self._namespaces.keys())
 
+    def has_namespace(self, namespace_uri: str) -> bool:
+        return namespace_uri in self._namespaces
+
+    def register_tag_namespace(self, tag_name: str, namespace_uri: str) -> None:
+        if namespace_uri not in self._namespaces:
+            prefix = _COMMON_NAMESPACES.get(namespace_uri, f"ns{len(self._namespaces)}")
+            self._namespaces[namespace_uri] = prefix
+        self._tag_to_namespace.setdefault(tag_name, namespace_uri)
+
     def save(self, file: IO[bytes]) -> None:
-        writer = io.TextIOWrapper(file, encoding=self._encoding, write_through=True)
+        writer = io.TextIOWrapper(
+            file,
+            encoding=self._encoding,
+            errors="xmlcharrefreplace",
+            write_through=True,
+        )
         try:
             if self._header:
                 writer.write(self._header)

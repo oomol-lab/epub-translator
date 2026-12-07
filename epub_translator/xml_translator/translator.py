@@ -9,7 +9,7 @@ from ..xml import decode_friendly, encode_friendly
 from .callbacks import Callbacks, FillFailedEvent, warp_callbacks
 from .hill_climbing import HillClimbing
 from .stream_mapper import InlineSegmentMapping, XMLStreamMapper
-from .submitter import SubmitKind, submit
+from .submitter import SubmitKind, TranslationStyle, submit
 
 T = TypeVar("T")
 
@@ -19,6 +19,7 @@ class TranslationTask(Generic[T]):
     element: Element
     action: SubmitKind
     payload: T
+    translation_style: TranslationStyle | bool | None = None
 
 
 class XMLTranslator:
@@ -37,7 +38,7 @@ class XMLTranslator:
         self._translation_llm: LLM = translation_llm
         self._fill_llm: LLM = fill_llm
         self._target_language: str = target_language
-        self._user_prompt: str | None = user_prompt
+        self._user_prompt: str | None = user_prompt.strip() or None if user_prompt else None
         self._ignore_translated_error: bool = ignore_translated_error
         self._max_retries: int = max_retries
         self._max_fill_displaying_errors: int = max_fill_displaying_errors
@@ -105,6 +106,7 @@ class XMLTranslator:
                     element=element,
                     action=task.action,
                     mappings=mappings,
+                    translation_style=task.translation_style,
                 )
                 yield translated_element, task.payload
 

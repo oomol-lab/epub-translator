@@ -329,6 +329,26 @@ class TestXMLLikeNode(unittest.TestCase):
         with self.assertRaises(ValueError):
             XMLLikeNode(input_file)
 
+    def test_iso_8859_1_saves_non_latin1_chars_as_xml_char_refs(self):
+        """ISO-8859-1 章节包含希腊字母等非 Latin-1 字符时应输出为数字字符引用而不报错"""
+        original_content = b"""<?xml version="1.0" encoding="iso-8859-1"?>
+<html>
+<body><p>formula placeholder</p></body>
+</html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        p = node.element.find(".//p")
+        self.assertIsNotNone(p)
+        p = cast(Element, p)
+        p.text = "α + β = γ"
+
+        output_file = io.BytesIO()
+        node.save(output_file)
+        saved = output_file.getvalue().decode("iso-8859-1")
+        self.assertIn("&#945;", saved)
+        self.assertIn("&#946;", saved)
+        self.assertIn("&#947;", saved)
+
 
 if __name__ == "__main__":
     unittest.main()
