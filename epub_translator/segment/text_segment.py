@@ -103,8 +103,38 @@ def search_text_segments(root: Element) -> Generator[TextSegment, None, None]:
 
 
 _NO_SPACE_BEFORE_TAGS = frozenset(("sub", "sup"))
-_NO_SPACE_AFTER_CHARS = frozenset("([{\"'«‘“")
+_NO_SPACE_AFTER_CHARS = frozenset("([{«‘“")
+_AMBIGUOUS_QUOTES = frozenset("\"'")
 _NO_SPACE_BEFORE_CHARS = frozenset(",.;:!?)]}’”»'*")
+
+
+def _text_ends_with_no_space_after(text: str | None) -> bool:
+    if not text:
+        return False
+    stripped = text.rstrip()
+    if not stripped:
+        return False
+    last_char = stripped[-1]
+    if last_char in _NO_SPACE_AFTER_CHARS:
+        return True
+    if last_char in _AMBIGUOUS_QUOTES:
+        if len(stripped) == 1:
+            return True
+        prev_char = stripped[-2]
+        return prev_char.isspace() or prev_char in _NO_SPACE_AFTER_CHARS
+    return False
+
+
+def _last_non_ws_text_in_elem(element: Element) -> str | None:
+    for child in reversed(list(element)):
+        if child.tail and child.tail.strip():
+            return child.tail
+        inner = _last_non_ws_text_in_elem(child)
+        if inner is not None:
+            return inner
+    if element.text and element.text.strip():
+        return element.text
+    return None
 
 
 def _local_tag(tag: str) -> str:
@@ -140,18 +170,6 @@ def _first_non_ws_char_in_elem(element: Element) -> str | None:
     return None
 
 
-def _last_non_ws_char_in_elem(element: Element) -> str | None:
-    for child in reversed(list(element)):
-        if child.tail and child.tail.strip():
-            return child.tail.rstrip()[-1]
-        ch = _last_non_ws_char_in_elem(child)
-        if ch is not None:
-            return ch
-    if element.text and element.text.strip():
-        return element.text.rstrip()[-1]
-    return None
-
-
 def _ends_with_whitespace(element: Element) -> bool:
     for child in reversed(list(element)):
         if child.tail:
@@ -163,6 +181,8 @@ def _ends_with_whitespace(element: Element) -> bool:
 def _has_inline_predecessor_without_space(stack: list[Element], element: Element) -> bool:
     if not stack or not is_inline_element(element):
         return False
+    if _local_tag(element.tag) in _NO_SPACE_BEFORE_TAGS:
+        return False
     if not element.text or not element.text.strip():
         return False
     if element.text.lstrip()[0] in _NO_SPACE_BEFORE_CHARS:
@@ -170,6 +190,8 @@ def _has_inline_predecessor_without_space(stack: list[Element], element: Element
 
     child = element
     for parent in reversed(stack):
+        if _local_tag(parent.tag) in _NO_SPACE_BEFORE_TAGS:
+            return False
         siblings = list(parent)
         try:
             idx = siblings.index(child)
@@ -178,17 +200,17 @@ def _has_inline_predecessor_without_space(stack: list[Element], element: Element
         if idx > 0:
             prev = siblings[idx - 1]
             if prev.tail:
-                return not prev.tail[-1].isspace() and prev.tail[-1] not in _NO_SPACE_AFTER_CHARS
+                return not prev.tail[-1].isspace() and not _text_ends_with_no_space_after(prev.tail)
             if is_inline_element(prev) and _local_tag(prev.tag) != "br":
-                prev_last = _last_non_ws_char_in_elem(prev)
+                prev_text = _last_non_ws_text_in_elem(prev)
                 return (
-                    prev_last is not None
-                    and prev_last not in _NO_SPACE_AFTER_CHARS
+                    prev_text is not None
+                    and not _text_ends_with_no_space_after(prev_text)
                     and not _ends_with_whitespace(prev)
                 )
             return False
         if parent.text:
-            return not parent.text[-1].isspace() and parent.text[-1] not in _NO_SPACE_AFTER_CHARS
+            return not parent.text[-1].isspace() and not _text_ends_with_no_space_after(parent.text)
         if not is_inline_element(parent):
             return False
         child = parent
@@ -200,7 +222,7 @@ def _has_inline_successor_after_element(stack: list[Element], element: Element) 
         return False
     if not element.text or not element.text.strip():
         return False
-    if element.text.rstrip()[-1] in _NO_SPACE_AFTER_CHARS:
+    if _text_ends_with_no_space_after(element.text):
         return False
 
     child = element
@@ -241,7 +263,7 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
         if is_inline_element(first_child) and _local_tag(first_child.tag) not in _NO_SPACE_BEFORE_TAGS:
             next_char, _ = _peek_next_inline_info(element, 0)
             if next_char is not None and next_char not in _NO_SPACE_BEFORE_CHARS:
-                if element.text.rstrip()[-1] not in _NO_SPACE_AFTER_CHARS:
+                if not _text_ends_with_no_space_after(element.text):
                     keep_trailing_ws_in_text = True
     elif len(element) == 0:
         keep_trailing_ws_in_text = _has_inline_successor_after_element(stack, element)
@@ -252,7 +274,7 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
         keep_trailing_newline_ws=keep_trailing_ws_in_text,
     )
 
-    last_inline_char: str | None = None
+    last_inline_text: str | None = None
     last_inline_tag: str | None = None
     if text is not None:
         yield TextSegment(
@@ -263,17 +285,16 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
             block_depth=next_block_depth,
             position=TextPosition.TEXT,
         )
-        stripped = text.rstrip()
-        if stripped:
-            last_inline_char = stripped[-1]
+        if text.strip():
+            last_inline_text = text
 
     for idx, child_element in enumerate(element):
         child_tag = _local_tag(child_element.tag)
         yield from _search_text_segments(next_stack, child_element)
 
-        child_last_char = _last_non_ws_char_in_elem(child_element)
-        if child_last_char is not None:
-            last_inline_char = child_last_char
+        child_last_text = _last_non_ws_text_in_elem(child_element)
+        if child_last_text is not None:
+            last_inline_text = child_last_text
             last_inline_tag = child_tag
 
         raw_tail = child_element.tail
@@ -289,14 +310,14 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
                 next_char is not None
                 and next_tag not in _NO_SPACE_BEFORE_TAGS
                 and next_char not in _NO_SPACE_BEFORE_CHARS
-                and raw_tail.rstrip()[-1] not in _NO_SPACE_AFTER_CHARS
+                and not _text_ends_with_no_space_after(raw_tail)
             ):
                 keep_trailing_ws_in_tail = True
 
         keep_leading_ws_in_tail = (
             is_inline_element(child_element)
-            and child_last_char is not None
-            and child_last_char not in _NO_SPACE_AFTER_CHARS
+            and child_last_text is not None
+            and not _text_ends_with_no_space_after(child_last_text)
             and raw_tail is not None
             and bool(raw_tail.strip())
             and raw_tail.lstrip()[0] not in _NO_SPACE_BEFORE_CHARS
@@ -315,11 +336,10 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
                 block_depth=next_block_depth,
                 position=TextPosition.TAIL,
             )
-            stripped_tail = child_tail.rstrip()
-            if stripped_tail:
-                last_inline_char = stripped_tail[-1]
+            if child_tail.strip():
+                last_inline_text = child_tail
                 last_inline_tag = child_tag
-        elif has_following_inline and last_inline_char is not None:
+        elif has_following_inline and last_inline_text is not None:
             # Preserve space separator for whitespace-only tails or <br/> between inline text runs
             is_ws_tail = raw_tail is not None and raw_tail != "" and not raw_tail.strip()
             is_br = child_tag == "br"
@@ -330,7 +350,7 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
                     skip_space = (
                         sub_sup_pair
                         or (not is_br and next_tag in _NO_SPACE_BEFORE_TAGS)
-                        or (not is_br and last_inline_char in _NO_SPACE_AFTER_CHARS)
+                        or (not is_br and _text_ends_with_no_space_after(last_inline_text))
                         or (not is_br and next_char in _NO_SPACE_BEFORE_CHARS)
                     )
                     if not skip_space:
@@ -342,7 +362,7 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
                             block_depth=next_block_depth,
                             position=TextPosition.TAIL,
                         )
-                        last_inline_char = None
+                        last_inline_text = None
 
 
 def find_block_depth(parent_stack: list[Element]) -> int:

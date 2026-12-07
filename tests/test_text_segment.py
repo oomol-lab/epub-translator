@@ -429,6 +429,30 @@ class TestEdgeCases(unittest.TestCase):
         rebuilt_leading = list(e for e, _ in combine_text_segments(segs_leading))
         self.assertEqual("".join(rebuilt_leading[0].itertext()), "hello world")
 
+    def test_closing_quote_preserves_word_separator_and_opening_quote_suppresses(self):
+        """闭合直引号后的换行应保留空格，而开引号后的换行应抑制多余空格"""
+        root_closed = fromstring('<p><b>"hello"</b>\nworld</p>')
+        segs_closed = list(search_text_segments(root_closed))
+        rebuilt_closed = list(e for e, _ in combine_text_segments(segs_closed))
+        self.assertIn('<b>"hello"</b> world', tostring(rebuilt_closed[0], encoding="unicode"))
+
+        root_open = fromstring('<p><b>"</b>\nhello"</p>')
+        segs_open = list(search_text_segments(root_open))
+        rebuilt_open = list(e for e, _ in combine_text_segments(segs_open))
+        self.assertIn('<b>"</b>hello"', tostring(rebuilt_open[0], encoding="unicode"))
+
+    def test_sup_sub_boundaries_ignore_leading_newline(self):
+        """上下标内部开头的格式化换行不应被保留为空格"""
+        root_sup = fromstring("<p>x<sup>\n2</sup></p>")
+        segs_sup = list(search_text_segments(root_sup))
+        rebuilt_sup = list(e for e, _ in combine_text_segments(segs_sup))
+        self.assertEqual(tostring(rebuilt_sup[0], encoding="unicode"), "<p>x<sup>2</sup></p>")
+
+        root_nested_sub = fromstring("<p>x<sub><span>\n1</span></sub></p>")
+        segs_nested_sub = list(search_text_segments(root_nested_sub))
+        rebuilt_nested_sub = list(e for e, _ in combine_text_segments(segs_nested_sub))
+        self.assertEqual(tostring(rebuilt_nested_sub[0], encoding="unicode"), "<p>x<sub><span>1</span></sub></p>")
+
 
 if __name__ == "__main__":
     unittest.main()

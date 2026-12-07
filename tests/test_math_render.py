@@ -225,6 +225,15 @@ class TestCurrencyAndManifestAndPrompts(unittest.TestCase):
         serialized = tostring(root, encoding="unicode")
         self.assertIn(" and costs $ 100 or $ 200.", serialized)
 
+    def test_spaced_spanned_math_and_numeric_arithmetic(self):
+        root = fromstring("<p>$ x<sup>2</sup> $ and $ 2 + 2 $ vs costs $ 100 - $ 200.</p>")
+        has_mathml = render_latex_in_element(root, use_mathml=True)
+
+        self.assertTrue(has_mathml)
+        self.assertEqual(len(root.findall("math")), 2)
+        serialized = tostring(root, encoding="unicode")
+        self.assertIn("costs $ 100 - $ 200.", serialized)
+
 
 if __name__ == "__main__":
     unittest.main()

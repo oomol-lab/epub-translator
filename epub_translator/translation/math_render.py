@@ -354,21 +354,12 @@ def _split_math_tokens(text: str) -> list[tuple[bool | None, str]]:
             pos += 1
             continue
 
-        starts_with_ws = text[pos + 1].isspace()
         end = _find_closing_single_dollar(text, pos + 1, allow_trailing_ws=True)
         if end != -1:
             content = text[pos + 1 : end]
-            stripped = content.strip()
-            has_boundary_ws = starts_with_ws or text[end - 1].isspace()
-            spaced_ok = not has_boundary_ws or (
-                "\n" not in content
-                and bool(stripped)
-                and not _CURRENCY_PREFIX_RE.match(content)
-                and (bool(_MATH_SIGNAL_RE.search(content)) or (len(stripped) == 1 and stripped.isalpha()))
-            )
-            if spaced_ok and stripped and not _is_likely_currency(content, text, end):
+            if _is_valid_inline_math(content, text, end):
                 flush_plain(pos)
-                tokens.append((False, stripped))
+                tokens.append((False, content.strip()))
                 pos = end + 1
                 plain_start = pos
                 continue
@@ -412,6 +403,9 @@ def _find_closing_single_dollar(text: str, start: int, allow_trailing_ws: bool =
     return -1
 
 
+_CURRENCY_FOLLOW_DIGIT_RE = re.compile(r"^\s*\d")
+
+
 def _is_likely_currency(content: str, full_text: str, closing_pos: int) -> bool:
     if not content.strip():
         return True
@@ -423,6 +417,23 @@ def _is_likely_currency(content: str, full_text: str, closing_pos: int) -> bool:
     if content.count(" ") > 10 and not has_math_signal:
         return True
     return False
+
+
+def _is_valid_inline_math(content: str, full_text: str, closing_pos: int) -> bool:
+    stripped = content.strip()
+    if not stripped:
+        return False
+    if _is_likely_currency(content, full_text, closing_pos):
+        return False
+    if content[0].isspace() or content[-1].isspace():
+        if "\n" in content:
+            return False
+        has_math_signal = bool(_MATH_SIGNAL_RE.search(content))
+        if not has_math_signal and not (len(stripped) == 1 and stripped.isalpha()):
+            return False
+        if _CURRENCY_PREFIX_RE.match(content) and _CURRENCY_FOLLOW_DIGIT_RE.match(full_text[closing_pos + 1 :]):
+            return False
+    return True
 
 
 def _find_unclosed_opening_dollar(text: str) -> tuple[int, bool] | None:
@@ -450,13 +461,12 @@ def _find_unclosed_opening_dollar(text: str) -> tuple[int, bool] | None:
                 return pos, False
             pos += 1
             continue
-        if not text[pos + 1].isspace():
-            end = _find_closing_single_dollar(text, pos + 1)
-            if end != -1 and not _is_likely_currency(text[pos + 1 : end], text, end):
-                pos = end + 1
-                continue
-            if end == -1:
-                return pos, False
+        end = _find_closing_single_dollar(text, pos + 1, allow_trailing_ws=True)
+        if end != -1 and _is_valid_inline_math(text[pos + 1 : end], text, end):
+            pos = end + 1
+            continue
+        if end == -1:
+            return pos, False
         pos += 1
     return None
 
@@ -618,7 +628,7 @@ def _normalize_spanned_math(element: Element) -> None:
             merged_inner = "".join(collected)
             if not merged_inner.strip():
                 continue
-            if not is_double and _is_likely_currency(merged_inner, closing_tail_ctx, closing_char_idx):
+            if not is_double and not _is_valid_inline_math(merged_inner, closing_tail_ctx, closing_char_idx):
                 continue
 
             prefix = s_text[:open_idx]
