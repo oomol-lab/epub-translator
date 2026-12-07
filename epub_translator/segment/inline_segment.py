@@ -301,11 +301,12 @@ class InlineSegment:
                 append_text=template_element.text,
             )
 
-        matched_child_element_ids: set[int] = set()
+        matched_element_to_child: dict[int, InlineSegment] = {}
+        child_positions = {id(child): idx for idx, child in enumerate(self._children)}
         for child, child_element in self._match_children(template_element):
             child_assigned_element = child.assign_attributes(child_element)
             assigned_element.append(child_assigned_element)
-            matched_child_element_ids.add(id(child_element))
+            matched_element_to_child[id(child_element)] = child
 
         assigned_child_element_stack = list(assigned_element)
         assigned_child_element_stack.reverse()
@@ -314,7 +315,8 @@ class InlineSegment:
         for idx_c, child_element in enumerate(template_element):
             # 只关心 child_element 是否是分割点，不关心它真实对应。极端情况下可能乱序，只好大致对上就行
             child_text: str = ""
-            is_matched = id(child_element) in matched_child_element_ids
+            matched_child = matched_element_to_child.get(id(child_element))
+            is_matched = matched_child is not None
             if not is_matched:
                 child_text = plain_text(child_element)
             elif assigned_child_element_stack:
@@ -322,9 +324,13 @@ class InlineSegment:
             if child_element.tail is not None:
                 child_text += child_element.tail
             elif (
-                is_matched
+                matched_child is not None
                 and idx_c + 1 < len(template_element)
-                and self._has_whitespace_separator()
+                and self._has_whitespace_between(
+                    child_positions=child_positions,
+                    left_child=matched_child,
+                    right_child=matched_element_to_child.get(id(template_element[idx_c + 1])),
+                )
                 and not plain_text(child_element).endswith((" ", "\n", "\t"))
                 and not plain_text(template_element[idx_c + 1]).startswith((" ", "\n", "\t"))
             ):
@@ -350,8 +356,27 @@ class InlineSegment:
                 )
         return assigned_element
 
-    def _has_whitespace_separator(self) -> bool:
-        return any(isinstance(c, TextSegment) and not c.text.strip() for c in self._children)
+    def _has_whitespace_between(
+        self,
+        child_positions: dict[int, int],
+        left_child: "InlineSegment",
+        right_child: "InlineSegment | None",
+    ) -> bool:
+        left_idx = child_positions.get(id(left_child))
+        if left_idx is None:
+            return False
+        if right_child is not None:
+            right_idx = child_positions.get(id(right_child))
+            if right_idx is not None and left_idx < right_idx:
+                return any(
+                    isinstance(c, TextSegment) and not c.text.strip()
+                    for c in self._children[left_idx + 1 : right_idx]
+                )
+        next_idx = left_idx + 1
+        if next_idx < len(self._children):
+            next_item = self._children[next_idx]
+            return isinstance(next_item, TextSegment) and not next_item.text.strip()
+        return False
 
     def _match_children(self, element: Element) -> Generator[tuple["InlineSegment", Element], None, None]:
         tag2elements = nest((c.tag, c) for c in element)

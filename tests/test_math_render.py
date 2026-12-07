@@ -161,6 +161,70 @@ class TestCurrencyAndManifestAndPrompts(unittest.TestCase):
         self.assertIn("<rules>", rendered_custom)
         self.assertIn("Keep formal tone", rendered_custom)
 
+    def test_head_and_title_skipped(self):
+        root = fromstring("<html><head><title>Energy $E = mc^2$</title></head><body><p>Body $x^2$</p></body></html>")
+        has_mathml = render_latex_in_element(root, use_mathml=True)
+
+        self.assertTrue(has_mathml)
+        title = root.find(".//title")
+        assert title is not None
+        self.assertEqual(title.text, "Energy $E = mc^2$")
+        self.assertEqual(len(list(title)), 0)
+        body_math = root.findall(".//body//math")
+        self.assertEqual(len(body_math), 1)
+
+    def test_unwrap_italic_wrapper_preserves_surrounding_whitespace(self):
+        root = fromstring("<p>before<i> $x$ </i>after</p>")
+        has_mathml = render_latex_in_element(root, use_mathml=True)
+
+        self.assertTrue(has_mathml)
+        self.assertEqual(root.findall("i"), [])
+        self.assertEqual(root.text, "before ")
+        math_elem = root[0]
+        self.assertEqual(math_elem.tail, " after")
+
+    def test_closing_dollar_inside_inline_child_and_trailing_text(self):
+        root1 = fromstring("<p>$x<i>+y$</i></p>")
+        self.assertTrue(render_latex_in_element(root1, use_mathml=True))
+        self.assertEqual(len(root1.findall("math")), 1)
+        self.assertNotIn("$", tostring(root1, encoding="unicode"))
+
+        root2 = fromstring("<p>$x<i>+y$ after</i> tail</p>")
+        self.assertTrue(render_latex_in_element(root2, use_mathml=True))
+        self.assertEqual(len(root2.findall("math")), 1)
+        italic = root2.find("i")
+        assert italic is not None
+        self.assertEqual(italic.text, " after")
+        self.assertEqual(italic.tail, " tail")
+
+    def test_spanned_math_preserves_id_anchors(self):
+        root = fromstring('<p>See $x<sub id="eq-index">1</sub>$ link.</p>')
+        has_mathml = render_latex_in_element(root, use_mathml=True)
+
+        self.assertTrue(has_mathml)
+        anchored = root.find('.//span[@id="eq-index"]')
+        self.assertIsNotNone(anchored)
+        assert anchored is not None
+        self.assertEqual(len(anchored.findall("math")), 1)
+        self.assertEqual(anchored.tail, " link.")
+
+    def test_epub2_fraction_with_exponent_grouped(self):
+        root = fromstring("<p>$\\frac{2}{3}^2$</p>")
+        has_mathml = render_latex_in_element(root, use_mathml=False)
+
+        self.assertFalse(has_mathml)
+        serialized = tostring(root, encoding="unicode")
+        self.assertIn("<span>(2/3)</span><sup>2</sup>", serialized)
+
+    def test_spaced_inline_math_supported_and_currency_rejected(self):
+        root = fromstring("<p>Value $ x^2 $ and costs $ 100 or $ 200.</p>")
+        has_mathml = render_latex_in_element(root, use_mathml=True)
+
+        self.assertTrue(has_mathml)
+        self.assertEqual(len(root.findall("math")), 1)
+        serialized = tostring(root, encoding="unicode")
+        self.assertIn(" and costs $ 100 or $ 200.", serialized)
+
 
 if __name__ == "__main__":
     unittest.main()

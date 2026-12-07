@@ -385,6 +385,19 @@ class TestEdgeCases(unittest.TestCase):
         self.assertIn("</i>", result_str)
         self.assertIn(" ", result_str)
 
+    def test_unseparated_adjacent_pair_not_polluted_by_later_separator(self):
+        """后续标签间有空格时，不应给原本紧贴的相邻标签之间强行加空格"""
+        root = fromstring("<p><b>inter</b><i>national</i> <em>law</em></p>")
+        segments = list(search_text_segments(root))
+        inline_segment = _get_first_inline_segment(segments)
+
+        self.assertIsNotNone(inline_segment)
+        assert inline_segment is not None
+        element = inline_segment.assign_attributes(inline_segment.create_element())
+
+        result_str = tostring(element, encoding="unicode")
+        self.assertIn("<b>inter</b><i>national</i> <em>law</em>", result_str)
+
 
 if __name__ == "__main__":
     unittest.main()

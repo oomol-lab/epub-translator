@@ -548,7 +548,7 @@ In `SubmitKind.APPEND_BLOCK`, translations are styled as card blocks (or inline 
 
 EPUB Translator preserves and renders mathematical notation automatically—even when `user_prompt` is omitted or empty:
 
-- **Built-in LaTeX instructions**: Translation prompts instruct the LLM to format mathematical, scientific, and logical expressions using `$ ... $` (inline) and `$$ ... $$` (display/block) while cleanly integrating any custom `user_prompt`.
+- **Built-in LaTeX instructions**: Translation prompts instruct the LLM to preserve existing LaTeX expressions (`$...$` inline and `$$...$$` display/block), and when `user_prompt` is omitted or empty, forbid adding formatting syntax beyond mathematical notation already present in the source. You can also pass a custom `user_prompt` (for example, to request converting plain formulas into LaTeX).
 - **EPUB 3 native MathML**: When targeting EPUB 3 books, `$ ... $` and `$$ ... $$` expressions are compiled to `<math xmlns="http://www.w3.org/1998/Math/MathML">` via `latex2mathml`, and chapters containing formulas are tagged with `properties="mathml"` in the OPF `<manifest>`.
 - **EPUB 2 fallback & safety**: EPUB 2 books (and any expression that fails MathML conversion) are rendered to clean XHTML with Unicode math symbols, `<sub>`/`<sup>`, and upright function names; LaTeX split across inline formatting tags (such as `$<i>n</i>$` or `$S<sub>1</sub>$`) is recombined before rendering, while currency amounts (such as `$100` to `$200`) are left untouched.
 

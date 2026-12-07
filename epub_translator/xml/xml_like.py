@@ -94,7 +94,12 @@ class XMLLikeNode:
         self._tag_to_namespace.setdefault(tag_name, namespace_uri)
 
     def save(self, file: IO[bytes]) -> None:
-        writer = io.TextIOWrapper(file, encoding=self._encoding, write_through=True)
+        writer = io.TextIOWrapper(
+            file,
+            encoding=self._encoding,
+            errors="xmlcharrefreplace",
+            write_through=True,
+        )
         try:
             if self._header:
                 writer.write(self._header)

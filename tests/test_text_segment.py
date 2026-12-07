@@ -407,6 +407,28 @@ class TestEdgeCases(unittest.TestCase):
         self.assertIn("<big>b</big>", result_str)
         self.assertIn("<strike>s</strike>", result_str)
 
+    def test_newline_before_closing_punctuation_does_not_add_space(self):
+        """内联标签后紧跟换行+句点等闭合标点时不应插入空格"""
+        root = fromstring("<p><b>hello</b>\n.</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b>.", result_str)
+
+    def test_newline_inside_adjacent_inline_tags_preserves_word_separator(self):
+        """相邻内联标签内部边界处的换行符应保留为分隔空格"""
+        root_trailing = fromstring("<p><b>hello\n</b><i>world</i></p>")
+        segs_trailing = list(search_text_segments(root_trailing))
+        rebuilt_trailing = list(e for e, _ in combine_text_segments(segs_trailing))
+        self.assertEqual("".join(rebuilt_trailing[0].itertext()), "hello world")
+
+        root_leading = fromstring("<p><b>hello</b><i>\nworld</i></p>")
+        segs_leading = list(search_text_segments(root_leading))
+        rebuilt_leading = list(e for e, _ in combine_text_segments(segs_leading))
+        self.assertEqual("".join(rebuilt_leading[0].itertext()), "hello world")
+
 
 if __name__ == "__main__":
     unittest.main()

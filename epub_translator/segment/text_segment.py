@@ -152,11 +152,89 @@ def _last_non_ws_char_in_elem(element: Element) -> str | None:
     return None
 
 
+def _ends_with_whitespace(element: Element) -> bool:
+    for child in reversed(list(element)):
+        if child.tail:
+            return child.tail[-1].isspace()
+        return _ends_with_whitespace(child)
+    return bool(element.text and element.text[-1].isspace())
+
+
+def _has_inline_predecessor_without_space(stack: list[Element], element: Element) -> bool:
+    if not stack or not is_inline_element(element):
+        return False
+    if not element.text or not element.text.strip():
+        return False
+    if element.text.lstrip()[0] in _NO_SPACE_BEFORE_CHARS:
+        return False
+
+    child = element
+    for parent in reversed(stack):
+        siblings = list(parent)
+        try:
+            idx = siblings.index(child)
+        except ValueError:
+            return False
+        if idx > 0:
+            prev = siblings[idx - 1]
+            if prev.tail:
+                return not prev.tail[-1].isspace() and prev.tail[-1] not in _NO_SPACE_AFTER_CHARS
+            if is_inline_element(prev) and _local_tag(prev.tag) != "br":
+                prev_last = _last_non_ws_char_in_elem(prev)
+                return (
+                    prev_last is not None
+                    and prev_last not in _NO_SPACE_AFTER_CHARS
+                    and not _ends_with_whitespace(prev)
+                )
+            return False
+        if parent.text:
+            return not parent.text[-1].isspace() and parent.text[-1] not in _NO_SPACE_AFTER_CHARS
+        if not is_inline_element(parent):
+            return False
+        child = parent
+    return False
+
+
+def _has_inline_successor_after_element(stack: list[Element], element: Element) -> bool:
+    if not stack or not is_inline_element(element):
+        return False
+    if not element.text or not element.text.strip():
+        return False
+    if element.text.rstrip()[-1] in _NO_SPACE_AFTER_CHARS:
+        return False
+
+    child = element
+    for parent in reversed(stack):
+        if child.tail:
+            return False
+        siblings = list(parent)
+        try:
+            idx = siblings.index(child)
+        except ValueError:
+            return False
+        if idx + 1 < len(siblings):
+            if not is_inline_element(siblings[idx + 1]):
+                return False
+            next_char, next_tag = _peek_next_inline_info(parent, idx + 1)
+            return (
+                next_char is not None
+                and next_tag not in _NO_SPACE_BEFORE_TAGS
+                and next_char not in _NO_SPACE_BEFORE_CHARS
+            )
+        if not is_inline_element(parent):
+            return False
+        child = parent
+    return False
+
+
 def _search_text_segments(stack: list[Element], element: Element) -> Generator[TextSegment, None, None]:
     next_stack = stack + [element]
     next_block_depth = find_block_depth(next_stack)
 
+    keep_leading_ws_in_text = _has_inline_predecessor_without_space(stack, element)
+
     # Check if element.text ends right before an inline sibling (not sub/sup), e.g. <p>hello\n <i>world</i></p>
+    # or <p><b>hello\n</b><i>world</i></p>.
     keep_trailing_ws_in_text = False
     if len(element) > 0 and element.text and element.text.strip():
         first_child = element[0]
@@ -165,9 +243,12 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
             if next_char is not None and next_char not in _NO_SPACE_BEFORE_CHARS:
                 if element.text.rstrip()[-1] not in _NO_SPACE_AFTER_CHARS:
                     keep_trailing_ws_in_text = True
+    elif len(element) == 0:
+        keep_trailing_ws_in_text = _has_inline_successor_after_element(stack, element)
 
     text = normalize_text_in_element(
         element.text,
+        keep_leading_newline_ws=keep_leading_ws_in_text,
         keep_trailing_newline_ws=keep_trailing_ws_in_text,
     )
 
@@ -212,9 +293,17 @@ def _search_text_segments(stack: list[Element], element: Element) -> Generator[T
             ):
                 keep_trailing_ws_in_tail = True
 
+        keep_leading_ws_in_tail = (
+            is_inline_element(child_element)
+            and child_last_char is not None
+            and child_last_char not in _NO_SPACE_AFTER_CHARS
+            and raw_tail is not None
+            and bool(raw_tail.strip())
+            and raw_tail.lstrip()[0] not in _NO_SPACE_BEFORE_CHARS
+        )
         child_tail = normalize_text_in_element(
             raw_tail,
-            keep_leading_newline_ws=is_inline_element(child_element) and child_last_char is not None,
+            keep_leading_newline_ws=keep_leading_ws_in_tail,
             keep_trailing_newline_ws=keep_trailing_ws_in_tail,
         )
         if child_tail is not None:

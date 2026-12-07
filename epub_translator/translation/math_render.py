@@ -8,7 +8,7 @@ from latex2mathml.converter import convert as latex_to_mathml
 from ..xml import XMLLikeNode
 
 _MATHML_NS = "http://www.w3.org/1998/Math/MathML"
-_SKIP_TAGS = frozenset({"math", "code", "pre", "tt", "script", "style"})
+_SKIP_TAGS = frozenset({"math", "code", "pre", "tt", "script", "style", "head", "title"})
 _COLLAPSIBLE_INLINE_TAGS = frozenset(
     {"i", "b", "em", "strong", "sub", "sup", "small", "font", "span", "u", "s", "big", "var"}
 )
@@ -287,8 +287,21 @@ def render_latex_in_element(
 
 def _unwrap_single_child(parent: Element, wrapper: Element) -> None:
     inner = wrapper[0]
-    inner.tail = wrapper.tail
     idx = list(parent).index(wrapper)
+    if wrapper.text:
+        if idx > 0:
+            prev = parent[idx - 1]
+            if not (prev.tail and prev.tail[-1].isspace() and not wrapper.text.strip()):
+                prev.tail = (prev.tail or "") + wrapper.text
+        elif not (parent.text and parent.text[-1].isspace() and not wrapper.text.strip()):
+            parent.text = (parent.text or "") + wrapper.text
+
+    if inner.tail and not inner.tail.strip() and wrapper.tail and wrapper.tail[0].isspace():
+        inner.tail = wrapper.tail
+    else:
+        combined_tail = (inner.tail or "") + (wrapper.tail or "")
+        inner.tail = combined_tail or None
+
     parent.remove(wrapper)
     parent.insert(idx, inner)
 
@@ -336,22 +349,29 @@ def _split_math_tokens(text: str) -> list[tuple[bool | None, str]]:
             pos += 2
             continue
 
-        # Inline math $...$
-        if pos + 1 >= n or text[pos + 1].isspace():
+        # Inline math $...$ or $ ... $
+        if pos + 1 >= n:
             pos += 1
             continue
 
-        end = _find_closing_single_dollar(text, pos + 1)
+        starts_with_ws = text[pos + 1].isspace()
+        end = _find_closing_single_dollar(text, pos + 1, allow_trailing_ws=True)
         if end != -1:
             content = text[pos + 1 : end]
-            if not _is_likely_currency(content, text, end):
-                stripped = content.strip()
-                if stripped:
-                    flush_plain(pos)
-                    tokens.append((False, stripped))
-                    pos = end + 1
-                    plain_start = pos
-                    continue
+            stripped = content.strip()
+            has_boundary_ws = starts_with_ws or text[end - 1].isspace()
+            spaced_ok = not has_boundary_ws or (
+                "\n" not in content
+                and bool(stripped)
+                and not _CURRENCY_PREFIX_RE.match(content)
+                and (bool(_MATH_SIGNAL_RE.search(content)) or (len(stripped) == 1 and stripped.isalpha()))
+            )
+            if spaced_ok and stripped and not _is_likely_currency(content, text, end):
+                flush_plain(pos)
+                tokens.append((False, stripped))
+                pos = end + 1
+                plain_start = pos
+                continue
 
         pos += 1
 
@@ -372,7 +392,7 @@ def _find_closing_double_dollar(text: str, start: int) -> int:
     return -1
 
 
-def _find_closing_single_dollar(text: str, start: int) -> int:
+def _find_closing_single_dollar(text: str, start: int, allow_trailing_ws: bool = False) -> int:
     pos = start
     n = len(text)
     while pos < n:
@@ -384,7 +404,7 @@ def _find_closing_single_dollar(text: str, start: int) -> int:
         if text[pos] == "$":
             if pos + 1 < n and text[pos + 1] == "$":
                 return -1
-            if pos > start and not text[pos - 1].isspace():
+            if pos > start and (allow_trailing_ws or not text[pos - 1].isspace()):
                 if pos + 1 >= n or not text[pos + 1].isdigit():
                     return pos
             return -1
@@ -441,21 +461,7 @@ def _find_unclosed_opening_dollar(text: str) -> tuple[int, bool] | None:
     return None
 
 
-def _inline_elem_to_latex(elem: Element) -> str | None:
-    tag = _local_tag_name(elem.tag).lower()
-    if tag not in _COLLAPSIBLE_INLINE_TAGS:
-        return None
-    parts: list[str] = []
-    if elem.text:
-        parts.append(elem.text)
-    for child in elem:
-        inner = _inline_elem_to_latex(child)
-        if inner is None:
-            return None
-        parts.append(inner)
-        if child.tail:
-            parts.append(child.tail)
-    joined = "".join(parts)
+def _wrap_sub_sup(tag: str, joined: str) -> str:
     if tag == "sub":
         return f"_{{{joined}}}"
     if tag == "sup":
@@ -463,10 +469,95 @@ def _inline_elem_to_latex(elem: Element) -> str | None:
     return joined
 
 
+def _find_closing_delim(text: str, is_double: bool) -> int:
+    return _find_closing_double_dollar(text, 0) if is_double else _find_closing_single_dollar_in_tail(text)
+
+
+def _scan_inline_for_closing_delimiter(elem: Element, is_double: bool) -> tuple[bool, str, str, int] | None:
+    tag = _local_tag_name(elem.tag).lower()
+    if tag not in _COLLAPSIBLE_INLINE_TAGS:
+        return None
+    parts: list[str] = []
+    if elem.text:
+        c_idx = _find_closing_delim(elem.text, is_double=is_double)
+        if c_idx != -1:
+            return True, _wrap_sub_sup(tag, elem.text[:c_idx]), elem.text, c_idx
+        parts.append(elem.text)
+
+    for child in elem:
+        sub = _scan_inline_for_closing_delimiter(child, is_double=is_double)
+        if sub is None:
+            return None
+        found, child_frag, tail_ctx, tail_c_idx = sub
+        parts.append(child_frag)
+        if found:
+            return True, _wrap_sub_sup(tag, "".join(parts)), tail_ctx, tail_c_idx
+        if child.tail:
+            c_idx = _find_closing_delim(child.tail, is_double=is_double)
+            if c_idx != -1:
+                parts.append(child.tail[:c_idx])
+                return True, _wrap_sub_sup(tag, "".join(parts)), child.tail, c_idx
+            parts.append(child.tail)
+
+    return False, _wrap_sub_sup(tag, "".join(parts)), "", -1
+
+
+def _consume_inline_to_closing_delimiter(elem: Element, is_double: bool) -> tuple[bool, str | None]:
+    dlen = 2 if is_double else 1
+    if elem.text:
+        c_idx = _find_closing_delim(elem.text, is_double=is_double)
+        if c_idx != -1:
+            rest = elem.text[c_idx + dlen :]
+            elem.text = rest or None
+            if elem.text is None and len(elem) == 0:
+                return False, elem.tail
+            return True, None
+
+    elem.text = None
+    for idx, child in enumerate(list(elem)):
+        scan = _scan_inline_for_closing_delimiter(child, is_double=is_double)
+        if scan is not None and scan[0]:
+            for rem in list(elem[:idx]):
+                elem.remove(rem)
+            keep_child, child_extra_tail = _consume_inline_to_closing_delimiter(child, is_double=is_double)
+            if not keep_child:
+                if child_extra_tail:
+                    elem.text = child_extra_tail
+                elem.remove(child)
+            if elem.text is None and len(elem) == 0:
+                return False, elem.tail
+            return True, None
+
+        if child.tail:
+            c_idx = _find_closing_delim(child.tail, is_double=is_double)
+            if c_idx != -1:
+                rest = child.tail[c_idx + dlen :]
+                for rem in list(elem[: idx + 1]):
+                    elem.remove(rem)
+                elem.text = rest or None
+                if elem.text is None and len(elem) == 0:
+                    return False, elem.tail
+                return True, None
+
+    return False, elem.tail
+
+
+def _collect_element_ids(elem: Element) -> list[tuple[str, str]]:
+    xml_id_key = "{http://www.w3.org/XML/1998/namespace}id"
+    ids: list[tuple[str, str]] = []
+    for node in elem.iter():
+        for key in ("id", xml_id_key):
+            val = node.get(key)
+            if val and (key, val) not in ids:
+                ids.append((key, val))
+    return ids
+
+
 def _normalize_spanned_math(element: Element) -> None:
     """
     Merge LaTeX expressions accidentally split by inline formatting tags such as
-    $<i>n</i>$ or $S<sub><small><font>1</font></small></sub>$ into a single text slot.
+    $<i>n</i>$, $x<i>+y$</i>, or $S<sub><small><font>1</font></small></sub>$.
+    Preserves any id anchors removed from merged inline elements.
     """
     changed = True
     while changed:
@@ -490,25 +581,33 @@ def _normalize_spanned_math(element: Element) -> None:
             collected = [s_text[open_idx + len(delim) :]]
             closing_slot_idx = -1
             closing_char_idx = -1
+            closing_tail_ctx = ""
+            closing_mode = ""
             aborted = False
 
             for j in range(i + 1, len(slots)):
                 j_kind, j_owner, j_text = slots[j]
                 if j_kind == "elem":
                     assert j_owner is not None
-                    latex_frag = _inline_elem_to_latex(j_owner)
-                    if latex_frag is None:
+                    scan = _scan_inline_for_closing_delimiter(j_owner, is_double=is_double)
+                    if scan is None:
                         aborted = True
                         break
+                    found, latex_frag, inline_ctx, inline_c_idx = scan
                     collected.append(latex_frag)
+                    if found:
+                        closing_slot_idx = j
+                        closing_mode = "inline_elem"
+                        closing_tail_ctx = inline_ctx
+                        closing_char_idx = inline_c_idx
+                        break
                 else:
-                    if is_double:
-                        c_idx = j_text.find("$$")
-                    else:
-                        c_idx = _find_closing_single_dollar_in_tail(j_text)
+                    c_idx = _find_closing_delim(j_text, is_double=is_double)
                     if c_idx != -1:
                         collected.append(j_text[:c_idx])
                         closing_slot_idx = j
+                        closing_mode = "tail_slot"
+                        closing_tail_ctx = j_text
                         closing_char_idx = c_idx
                         break
                     collected.append(j_text)
@@ -517,32 +616,77 @@ def _normalize_spanned_math(element: Element) -> None:
                 continue
 
             merged_inner = "".join(collected)
-            if not is_double and _is_likely_currency(merged_inner, slots[closing_slot_idx][2], closing_char_idx):
+            if not merged_inner.strip():
+                continue
+            if not is_double and _is_likely_currency(merged_inner, closing_tail_ctx, closing_char_idx):
                 continue
 
             prefix = s_text[:open_idx]
-            suffix = slots[closing_slot_idx][2][closing_char_idx + len(delim) :]
-            merged_text = f"{prefix}{delim}{merged_inner}{delim}{suffix}"
-
-            # Apply back to element tree: remove spanned elements and write merged_text
-            if kind == "text":
-                element.text = merged_text
-            else:
-                assert owner is not None
-                owner.tail = merged_text
-
-            elems_to_remove: list[Element] = []
+            consumed_ids: list[tuple[str, str]] = []
             for k in range(i + 1, closing_slot_idx + 1):
                 slot_kind, slot_owner, _ = slots[k]
                 if slot_kind == "elem" and slot_owner is not None:
-                    elems_to_remove.append(slot_owner)
+                    for item in _collect_element_ids(slot_owner):
+                        if item not in consumed_ids:
+                            consumed_ids.append(item)
+
+            elems_to_remove: list[Element] = []
+            if closing_mode == "inline_elem":
+                for k in range(i + 1, closing_slot_idx):
+                    slot_kind, slot_owner, _ = slots[k]
+                    if slot_kind == "elem" and slot_owner is not None:
+                        elems_to_remove.append(slot_owner)
+                closing_elem = slots[closing_slot_idx][1]
+                assert closing_elem is not None
+                keep_closing, extra_tail = _consume_inline_to_closing_delimiter(closing_elem, is_double=is_double)
+                if keep_closing:
+                    kept_ids = set(_collect_element_ids(closing_elem))
+                    consumed_ids = [item for item in consumed_ids if item not in kept_ids]
+                    suffix = ""
+                else:
+                    elems_to_remove.append(closing_elem)
+                    suffix = extra_tail or ""
+            else:
+                suffix = closing_tail_ctx[closing_char_idx + len(delim) :]
+                for k in range(i + 1, closing_slot_idx + 1):
+                    slot_kind, slot_owner, _ = slots[k]
+                    if slot_kind == "elem" and slot_owner is not None:
+                        elems_to_remove.append(slot_owner)
+
+            if consumed_ids:
+                if kind == "text":
+                    element.text = prefix or None
+                    insert_idx = 0
+                else:
+                    assert owner is not None
+                    owner.tail = prefix or None
+                    insert_idx = list(element).index(owner) + 1
+
+                for attr_key, attr_val in consumed_ids[:-1]:
+                    extra_anchor = Element("span", {attr_key: attr_val})
+                    element.insert(insert_idx, extra_anchor)
+                    insert_idx += 1
+
+                primary_key, primary_val = consumed_ids[-1]
+                wrapper = Element("span", {primary_key: primary_val})
+                wrapper.text = f"{delim}{merged_inner}{delim}"
+                wrapper.tail = suffix or None
+                element.insert(insert_idx, wrapper)
+            else:
+                merged_text = f"{prefix}{delim}{merged_inner}{delim}{suffix}"
+                if kind == "text":
+                    element.text = merged_text
+                else:
+                    assert owner is not None
+                    owner.tail = merged_text
+
             for rem in elems_to_remove:
                 element.remove(rem)
 
-            # Clear the old closing tail if it belonged to a non-removed element
-            closing_kind, closing_owner, _ = slots[closing_slot_idx]
-            if closing_kind == "tail" and closing_owner is not None and closing_owner not in elems_to_remove:
-                closing_owner.tail = None
+            if closing_mode == "tail_slot":
+                closing_kind, closing_owner, _ = slots[closing_slot_idx]
+                if closing_kind == "tail" and closing_owner is not None and closing_owner not in elems_to_remove:
+                    closing_owner.tail = None
 
             changed = True
             break
@@ -825,10 +969,20 @@ def _render_latex_slice(s: str, target: Element, upright: bool) -> None:
                     continue
                 continue
 
-            if cmd == "frac" or cmd == "dfrac" or cmd == "tfrac":
+            if cmd in ("frac", "dfrac", "tfrac"):
                 num, pos = _read_braced_or_atom(s, pos)
                 den, pos = _read_braced_or_atom(s, pos)
-                _render_fraction(num, den, target, upright=upright)
+                peek_pos = pos
+                while peek_pos < n and s[peek_pos].isspace():
+                    peek_pos += 1
+                has_script = peek_pos < n and s[peek_pos] in ("^", "_")
+                frac_span = Element("span")
+                if has_script:
+                    _append_child_or_text(frac_span, text="(")
+                _render_fraction(num, den, frac_span, upright=upright)
+                if has_script:
+                    _append_child_or_text(frac_span, text=")")
+                _append_child_or_text(target, elem=frac_span)
                 continue
 
             if cmd == "sqrt":
