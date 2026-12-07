@@ -5,7 +5,7 @@ from epub_translator.segment import search_text_segments
 from epub_translator.utils import normalize_whitespace
 from epub_translator.xml import iter_with_stack
 from epub_translator.xml_translator.stream_mapper import InlineSegmentMapping
-from epub_translator.xml_translator.submitter import SubmitKind, submit
+from epub_translator.xml_translator.submitter import SubmitKind, TranslationStyle, submit
 
 
 def parse_xml(xml_str: str) -> Element:
@@ -448,6 +448,132 @@ class TestBugReproduction(unittest.TestCase):
 
         result = submit(root, SubmitKind.REPLACE, mappings)
         print("Inline child result:", element_to_string(result))
+
+
+class TestTranslationStyle(unittest.TestCase):
+    """测试可选的翻译样式（TranslationStyle）"""
+
+    def test_default_unstyled_append_block_and_append_text(self):
+        """默认 translation_style=None 时不注入内联 style"""
+        root_block = parse_xml('<div><p id="p1">hello world</p></div>')
+        p1 = find_element_by_id(root_block, "p1")
+        trans_block = list(search_text_segments(parse_xml("<p>你好世界</p>")))
+        submit(root_block, SubmitKind.APPEND_BLOCK, [(p1, trans_block)])
+        block_html = element_to_string(root_block)
+        self.assertNotIn("style=", block_html)
+
+        root_text = parse_xml('<div><p id="p1">hello world</p></div>')
+        p2 = find_element_by_id(root_text, "p1")
+        trans_text = list(search_text_segments(parse_xml("<span>你好世界</span>")))
+        submit(root_text, SubmitKind.APPEND_TEXT, [(p2, trans_text)], translation_style=False)
+        text_html = element_to_string(root_text)
+        self.assertNotIn("style=", text_html)
+
+    def test_preset_style_append_block(self):
+        """translation_style=True 在 APPEND_BLOCK 模式下添加柔和卡片样式"""
+        root = parse_xml('<div><p id="p1">hello world</p></div>')
+        p1 = find_element_by_id(root, "p1")
+        trans = list(search_text_segments(parse_xml("<p>你好世界</p>")))
+
+        submit(root, SubmitKind.APPEND_BLOCK, [(p1, trans)], translation_style=True)
+        paragraphs = root.findall("p")
+        self.assertEqual(len(paragraphs), 2)
+        style = paragraphs[1].get("style", "")
+        self.assertIn("color: #3B526B", style)
+        self.assertIn("background-color: #F3F6FA", style)
+        self.assertIn("border-left: 3px solid #B6C7DA", style)
+
+    def test_preset_style_append_text(self):
+        """translation_style=True 在 APPEND_TEXT 模式下将译文包裹在带样式的 span 中"""
+        root = parse_xml('<div><p id="p1">hello world</p></div>')
+        p1 = find_element_by_id(root, "p1")
+        trans = list(search_text_segments(parse_xml("<span>你好世界</span>")))
+
+        submit(root, SubmitKind.APPEND_TEXT, [(p1, trans)], translation_style=True)
+        spans = root.findall(".//p/span")
+        self.assertEqual(len(spans), 1)
+        style = spans[0].get("style", "")
+        self.assertIn("color: #3B526B", style)
+        self.assertIn("background-color: #F3F6FA", style)
+        self.assertEqual(spans[0].text, "你好世界")
+
+    def test_custom_translation_style_without_background_or_border(self):
+        """自定义 TranslationStyle 可关闭背景色和边框"""
+        root = parse_xml('<div><p id="p1">hello world</p></div>')
+        p1 = find_element_by_id(root, "p1")
+        trans = list(search_text_segments(parse_xml("<p>你好世界</p>")))
+        custom_style = TranslationStyle(color="#1E3A5F", background_color=None, border_color=None)
+
+        submit(root, SubmitKind.APPEND_BLOCK, [(p1, trans)], translation_style=custom_style)
+        paragraphs = root.findall("p")
+        self.assertEqual(len(paragraphs), 2)
+        style = paragraphs[1].get("style", "")
+        self.assertEqual(style, "color: #1E3A5F;")
+
+
+class TestMediaPreservationReplace(unittest.TestCase):
+    """测试 REPLACE 模式下保留内联图片与 SVG 等媒体元素"""
+
+    def test_replace_block_preserves_inline_img_and_svg(self):
+        xml_str = """
+        <div>
+            <p id="p1">Figure: <img src="fig1.png" alt="Fig 1"/> and icon <svg width="10" height="10"/></p>
+        </div>
+        """
+        root = parse_xml(xml_str)
+        p1 = find_element_by_id(root, "p1")
+        trans = list(search_text_segments(parse_xml("<span>图：以及图标</span>")))
+
+        submit(root, SubmitKind.REPLACE, [(p1, trans)])
+        imgs = root.findall(".//img")
+        svgs = root.findall(".//svg")
+        self.assertEqual(len(imgs), 1)
+        self.assertEqual(imgs[0].get("src"), "fig1.png")
+        self.assertEqual(len(svgs), 1)
+
+    def test_replace_preserves_media_only_link(self):
+        xml_str = """
+        <div>
+            <p id="p1">See <a href="#img"><img src="fig2.png"/></a> below.</p>
+        </div>
+        """
+        root = parse_xml(xml_str)
+        p1 = find_element_by_id(root, "p1")
+        trans = list(search_text_segments(parse_xml("<span>见下图。</span>")))
+
+        submit(root, SubmitKind.REPLACE, [(p1, trans)])
+        links = root.findall(".//a")
+        imgs = root.findall(".//img")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].get("href"), "#img")
+        self.assertEqual(len(imgs), 1)
+        self.assertEqual(imgs[0].get("src"), "fig2.png")
+
+    def test_replace_platform_preserves_inline_img(self):
+        xml_str = """
+        <body>
+            <div id="parent">
+                Before <img src="inline.png"/>
+                <p id="child1">Inner block</p>
+                After
+            </div>
+        </body>
+        """
+        root = parse_xml(xml_str)
+        parent = find_element_by_id(root, "parent")
+        child1 = find_element_by_id(root, "child1")
+        trans_before = list(search_text_segments(parse_xml("<span>之前</span>")))
+        trans_child = list(search_text_segments(parse_xml("<p>内部块</p>")))
+        trans_after = list(search_text_segments(parse_xml("<span>之后</span>")))
+
+        submit(
+            root,
+            SubmitKind.REPLACE,
+            [(parent, trans_before), (child1, trans_child), (parent, trans_after)],
+        )
+        imgs = root.findall(".//img")
+        self.assertEqual(len(imgs), 1)
+        self.assertEqual(imgs[0].get("src"), "inline.png")
 
 
 if __name__ == "__main__":

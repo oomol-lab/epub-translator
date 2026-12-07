@@ -357,6 +357,34 @@ class TestEdgeCases(unittest.TestCase):
         self.assertEqual(div_texts[0].text, "Division text")
         self.assertEqual(inline3.parent.tag, "div")
 
+    def test_adjacent_different_inline_tags_keep_space(self):
+        """相邻的不同内联标签在收集和重建后仍保留分隔空格"""
+        root = fromstring("<p><b>hello</b> <i>world</i></p>")
+        segments = list(search_text_segments(root))
+        inline_segment = _get_first_inline_segment(segments)
+
+        self.assertIsNotNone(inline_segment)
+        assert inline_segment is not None
+        element = inline_segment.assign_attributes(inline_segment.create_element())
+
+        result_str = tostring(element, encoding="unicode")
+        self.assertIn("<b>hello</b> <i>world</i>", result_str)
+
+    def test_nested_inline_wrapper_keeps_space_before_sibling(self):
+        """嵌套内联包装标签后的兄弟内联标签之间也应保留分隔空格"""
+        root = fromstring("<p><span><b>hello</b></span> <i>world</i></p>")
+        segments = list(search_text_segments(root))
+        inline_segment = _get_first_inline_segment(segments)
+
+        self.assertIsNotNone(inline_segment)
+        assert inline_segment is not None
+        element = inline_segment.assign_attributes(inline_segment.create_element())
+
+        result_str = tostring(element, encoding="unicode")
+        self.assertNotIn("</b><i>", result_str)
+        self.assertIn("</i>", result_str)
+        self.assertIn(" ", result_str)
+
 
 if __name__ == "__main__":
     unittest.main()

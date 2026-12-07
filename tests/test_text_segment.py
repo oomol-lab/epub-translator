@@ -362,6 +362,51 @@ class TestEdgeCases(unittest.TestCase):
         self.assertIn("强调", result_str)
         self.assertIn("结束", result_str)
 
+    def test_adjacent_inline_tags_preserve_space(self):
+        """相邻内联标签之间的分隔空格应保留，避免单词粘连"""
+        root = fromstring("<p><b>hello</b> <i>world</i></p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b> <i>world</i>", result_str)
+
+    def test_br_boundary_preserves_space(self):
+        """换行符和 <br/> 标签边界的空格应保留"""
+        root = fromstring("<p>first line<br/> second line</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("first line", result_str)
+        self.assertIn("second line", result_str)
+        self.assertNotIn("linesecond", result_str)
+
+    def test_punctuation_after_inline_no_extra_space(self):
+        """内联标签后紧跟标点时不应额外插入空格"""
+        root = fromstring("<p><b>hello</b>.</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<b>hello</b>.", result_str)
+
+    def test_legacy_inline_tags_supported(self):
+        """传统 HTML 内联标签 tt/font/big/strike 应识别为内联元素并合并在同一段落中"""
+        root = fromstring("<p>start <tt>code</tt> <font>f</font> <big>b</big> <strike>s</strike> end</p>")
+        segments = list(search_text_segments(root))
+        rebuilt = list(e for e, _ in combine_text_segments(segments))
+
+        self.assertEqual(len(rebuilt), 1)
+        result_str = tostring(rebuilt[0], encoding="unicode")
+        self.assertIn("<tt>code</tt>", result_str)
+        self.assertIn("<font>f</font>", result_str)
+        self.assertIn("<big>b</big>", result_str)
+        self.assertIn("<strike>s</strike>", result_str)
+
 
 if __name__ == "__main__":
     unittest.main()

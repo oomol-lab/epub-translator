@@ -148,6 +148,13 @@ SPECIAL CASES:
    - Last resort: Use source text as fallback
    - Mixed language is acceptable to preserve structure
 
+5. LaTeX math expressions ($...$ and $$...$$):
+   - If the translated text includes $...$ or $$...$$ expressions for math corresponding to an element, keep the $...$ or $$...$$ delimiters intact inside that element rather than splitting delimiters across tags or stripping them
+   - Never add new XML tags outside the template for equations; place inline or block LaTeX text inside the existing template element where it belongs
+
+6. Spacing between inline tags:
+   - Always preserve word-separating spaces between adjacent inline elements (e.g. `<span>word</span> <i>x</i>`), matching the spacing in the translated text
+
 WRONG fallback approaches:
 ❌ Empty: <span id="2"></span>
 ❌ Placeholder: <span id="2">内容</span>

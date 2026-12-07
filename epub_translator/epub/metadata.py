@@ -1,3 +1,4 @@
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,3 +84,37 @@ def write_metadata(zip: Zip, fields: list[MetadataField], context: MetadataConte
 
     with zip.replace(context.opf_path) as f:
         context.xml_node.save(f)
+
+
+def mark_mathml_manifest_items(context: MetadataContext, mathml_chapter_paths: set[Path]) -> bool:
+    if not mathml_chapter_paths:
+        return False
+
+    manifest_elem = None
+    for child in context.xml_node.element:
+        if child.tag.endswith("manifest"):
+            manifest_elem = child
+            break
+
+    if manifest_elem is None:
+        return False
+
+    opf_dir = context.opf_path.parent
+    target_paths = {posixpath.normpath(p.as_posix()) for p in mathml_chapter_paths}
+    changed = False
+
+    for item in manifest_elem:
+        if not item.tag.endswith("item"):
+            continue
+        href = item.get("href")
+        if not href:
+            continue
+        resolved = posixpath.normpath((opf_dir / href).as_posix())
+        if resolved in target_paths:
+            props = [p for p in (item.get("properties") or "").split() if p]
+            if "mathml" not in props:
+                props.append("mathml")
+                item.set("properties", " ".join(props))
+                changed = True
+
+    return changed

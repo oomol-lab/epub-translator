@@ -37,12 +37,12 @@ InlineError = InlineLostIDError | InlineUnexpectedIDError | InlineExpectedIDsErr
 
 
 def search_inline_segments(text_segments: Iterable[TextSegment]) -> Generator["InlineSegment", None, None]:
-    stack_data: tuple[list[list[TextSegment | InlineSegment]], Element, int] | None = None
+    stack_data: tuple[list[list[TextSegment | InlineSegment]], list[Element], Element, int] | None = None
     inline_segment: InlineSegment | None = None
 
     for text_segment in text_segments:
         if stack_data is not None:
-            stack, stack_block, stack_base_depth = stack_data
+            stack, open_elements, stack_block, stack_base_depth = stack_data
             if stack_block is not text_segment.block_parent:
                 inline_segment = _pop_stack_data(stack_data)
                 stack_data = None
@@ -52,21 +52,33 @@ def search_inline_segments(text_segments: Iterable[TextSegment]) -> Generator["I
 
         if stack_data is None:
             stack_data = (
+                [[]],
                 [],
                 text_segment.block_parent,
                 text_segment.block_depth,
             )
 
-        stack, stack_block, stack_base_depth = stack_data
+        stack, open_elements, stack_block, stack_base_depth = stack_data
 
-        while len(stack) < text_segment.depth + 1:
-            stack.append([])
+        common_inline_depth = 0
+        while (
+            common_inline_depth < len(open_elements)
+            and common_inline_depth < text_segment.depth
+            and open_elements[common_inline_depth] is text_segment.parent_stack[stack_base_depth + common_inline_depth]
+        ):
+            common_inline_depth += 1
 
-        while len(stack) > text_segment.depth + 1:
+        while len(stack) > common_inline_depth + 1:
             _pop_stack(
                 stack=stack,
                 stack_base_depth=stack_base_depth,
             )
+            open_elements.pop()
+
+        while len(stack) < text_segment.depth + 1:
+            elem_idx = stack_base_depth + len(open_elements)
+            open_elements.append(text_segment.parent_stack[elem_idx])
+            stack.append([])
 
         # text_segment.depth 可视为它在 stack 中的 index，必须令 len(stack) == text_segment.depth + 1
         stack[-1].append(text_segment)
@@ -78,8 +90,8 @@ def search_inline_segments(text_segments: Iterable[TextSegment]) -> Generator["I
             yield inline_segment
 
 
-def _pop_stack_data(stack_data: tuple[list[list["TextSegment | InlineSegment"]], Element, int]):
-    stack, _, stack_base_depth = stack_data
+def _pop_stack_data(stack_data: tuple[list[list["TextSegment | InlineSegment"]], list[Element], Element, int]):
+    stack, _, _, stack_base_depth = stack_data
     inline_segment: InlineSegment | None = None
     while stack:
         inline_segment = _pop_stack(
@@ -299,16 +311,32 @@ class InlineSegment:
         assigned_child_element_stack.reverse()
 
         previous_assigned_child_element: Element | None = None
-        for child_element in template_element:
+        for idx_c, child_element in enumerate(template_element):
             # 只关心 child_element 是否是分割点，不关心它真实对应。极端情况下可能乱序，只好大致对上就行
             child_text: str = ""
-            if id(child_element) not in matched_child_element_ids:
+            is_matched = id(child_element) in matched_child_element_ids
+            if not is_matched:
                 child_text = plain_text(child_element)
             elif assigned_child_element_stack:
                 previous_assigned_child_element = assigned_child_element_stack.pop()
             if child_element.tail is not None:
                 child_text += child_element.tail
+            elif (
+                is_matched
+                and idx_c + 1 < len(template_element)
+                and self._has_whitespace_separator()
+                and not plain_text(child_element).endswith((" ", "\n", "\t"))
+                and not plain_text(template_element[idx_c + 1]).startswith((" ", "\n", "\t"))
+            ):
+                child_text += " "
+
             if not child_text.strip():
+                has_more_siblings = idx_c + 1 < len(template_element)
+                if previous_assigned_child_element is not None and has_more_siblings and child_text:
+                    previous_assigned_child_element.tail = append_text_in_element(
+                        origin_text=previous_assigned_child_element.tail,
+                        append_text=" ",
+                    )
                 continue
             if previous_assigned_child_element is None:
                 assigned_element.text = append_text_in_element(
@@ -321,6 +349,9 @@ class InlineSegment:
                     append_text=child_text,
                 )
         return assigned_element
+
+    def _has_whitespace_separator(self) -> bool:
+        return any(isinstance(c, TextSegment) and not c.text.strip() for c in self._children)
 
     def _match_children(self, element: Element) -> Generator[tuple["InlineSegment", Element], None, None]:
         tag2elements = nest((c.tag, c) for c in element)

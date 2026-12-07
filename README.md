@@ -159,6 +159,7 @@ translate(
     fill_llm: LLM | None = None,       # LLM instance for XML filling (overrides llm)
     on_progress: Callable[[float], None] | None = None,  # Progress callback (0.0-1.0)
     on_fill_failed: Callable[[FillFailedEvent], None] | None = None,  # Error callback
+    translation_style: TranslationStyle | bool | None = None,  # Optional styling for bilingual output
 )
 ```
 
@@ -508,6 +509,54 @@ print(f"Combined total: {translation_llm.total_tokens + fill_llm.total_tokens}")
 ```
 
 **Note:** Token statistics are cumulative across all API calls made by the LLM instance. The counts only increase and are thread-safe when using concurrent translation.
+
+### Visual Styling for Bilingual Editions
+
+By default, `translate()` leaves appended translations unstyled (`translation_style=None`) to preserve the book's native typography. To visually distinguish translations in `SubmitKind.APPEND_BLOCK` and `SubmitKind.APPEND_TEXT` modes, pass `translation_style=True` for the built-in muted slate card preset, or customize it with `TranslationStyle`:
+
+```python
+from epub_translator import SubmitKind, TranslationStyle, language, translate
+
+# Enable the built-in muted dark-blue text + soft card background preset
+translate(
+    source_path="source.epub",
+    target_path="translated.epub",
+    target_language=language.ENGLISH,
+    submit=SubmitKind.APPEND_BLOCK,
+    llm=llm,
+    translation_style=True,
+)
+
+# Or customize colors / disable card background or accent border
+translate(
+    source_path="source.epub",
+    target_path="translated-custom.epub",
+    target_language=language.ENGLISH,
+    submit=SubmitKind.APPEND_BLOCK,
+    llm=llm,
+    translation_style=TranslationStyle(
+        color="#3B526B",
+        background_color="#F3F6FA",  # Set to None to disable card background
+        border_color="#B6C7DA",      # Set to None to omit left accent border
+    ),
+)
+```
+
+In `SubmitKind.APPEND_BLOCK`, translations are styled as card blocks (or inline pills when the target node itself is inline); in `SubmitKind.APPEND_TEXT`, translations are wrapped in an inline pill `<span>`.
+
+### Mathematical Formulas (LaTeX & MathML)
+
+EPUB Translator preserves and renders mathematical notation automatically—even when `user_prompt` is omitted or empty:
+
+- **Built-in LaTeX instructions**: Translation prompts instruct the LLM to format mathematical, scientific, and logical expressions using `$ ... $` (inline) and `$$ ... $$` (display/block) while cleanly integrating any custom `user_prompt`.
+- **EPUB 3 native MathML**: When targeting EPUB 3 books, `$ ... $` and `$$ ... $$` expressions are compiled to `<math xmlns="http://www.w3.org/1998/Math/MathML">` via `latex2mathml`, and chapters containing formulas are tagged with `properties="mathml"` in the OPF `<manifest>`.
+- **EPUB 2 fallback & safety**: EPUB 2 books (and any expression that fails MathML conversion) are rendered to clean XHTML with Unicode math symbols, `<sub>`/`<sup>`, and upright function names; LaTeX split across inline formatting tags (such as `$<i>n</i>$` or `$S<sub>1</sub>$`) is recombined before rendering, while currency amounts (such as `$100` to `$200`) are left untouched.
+
+### Inline Spacing & Inline Media Preservation
+
+- **Whitespace preservation across inline tags**: Inline segmentation and text combination preserve boundary whitespace across adjacent inline elements (`<b>foo</b> <i>bar</i>`), nested wrappers (`<span><b>foo</b></span> <i>bar</i>`), and `<br/>` line breaks so translated words do not concatenate unintentionally.
+- **Legacy inline tag support**: Legacy HTML inline formatting tags (`<tt>`, `<font>`, `<big>`, `<strike>`) are handled uniformly alongside modern inline tags.
+- **Inline media preservation in `REPLACE` mode**: Inline `<img>`, `<svg>`, and media-only `<a>` elements nested inside translated blocks are preserved and re-attached in `SubmitKind.REPLACE` mode instead of being dropped.
 
 ## Related Projects
 

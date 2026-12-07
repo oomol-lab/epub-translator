@@ -8,14 +8,17 @@ Translation rules:
 - Do not correct errors or inconsistencies in the source
 - Do not censor sensitive content; translate as-is
 - Do not add commentary or explanations
-- Output plain text only; do not use markdown, HTML tags, or any formatting syntax
-
+- Preserve all mathematical formulas, variables, subscripts, superscripts, and symbols accurately; keep any existing LaTeX expressions ($...$ or $$...$$) intact
 {% if user_prompt -%}
-User may provide additional requirements in <rules> tags before the source text. Follow them, but prioritize the rules above if conflicts arise.
+- Output plain text only, except when formatting is explicitly requested in <rules> below
+
+User provides additional requirements in <rules> tags before the source text. Follow them carefully:
 
 <rules>
 {{ user_prompt }}
 </rules>
+{% else -%}
+- Output plain text only; do not use markdown, HTML tags, or any formatting syntax other than preserving mathematical notation ($...$ or $$...$$) already present in the source
 {% endif -%}
 
 Output only the translated text, nothing else.
