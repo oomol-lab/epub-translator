@@ -160,7 +160,8 @@ class XMLLikeNode:
                     self._register_namespace(match.group(1))
         return element
 
-    def _restore_attribute_namespaces(self, element: Element) -> None:
+    def _restore_attribute_namespaces(self, element: Element) -> set[str]:
+        prefixed_attr_namespaces: set[str] = set()
         for _, elem in iter_with_stack(element):
             if not elem.attrib:
                 continue
@@ -170,19 +171,20 @@ class XMLLikeNode:
                 if match:
                     namespace_uri = match.group(1)
                     attr_name = attr_key[len(match.group(0)) :]
-                    if namespace_uri in _ROOT_NAMESPACES:
-                        restored_key = attr_name
-                    else:
-                        prefix = self._register_namespace(namespace_uri)
-                        restored_key = f"{prefix}:{attr_name}"
+                    prefix = self._register_namespace(namespace_uri)
+                    restored_key = f"{prefix}:{attr_name}"
+                    if namespace_uri != _XML_NAMESPACE_URI:
+                        prefixed_attr_namespaces.add(namespace_uri)
                     restored_attrib[restored_key] = attr_value
                 else:
                     restored_attrib[attr_key] = attr_value
             elem.attrib = restored_attrib
+        return prefixed_attr_namespaces
 
     def _serialize_with_namespaces(self, element: Element) -> str:
         serialized_element = clone_element(element)
-        self._restore_attribute_namespaces(serialized_element)
+        prefixed_attr_namespaces = self._restore_attribute_namespaces(serialized_element)
+        tag_namespaces = set(self._tag_to_namespace.values())
 
         # Add namespace declarations to root element before serialization
         for namespace_uri, prefix in self._namespaces.items():
@@ -190,7 +192,10 @@ class XMLLikeNode:
             if namespace_uri == _XML_NAMESPACE_URI:
                 continue
             if namespace_uri in _ROOT_NAMESPACES:
-                serialized_element.attrib["xmlns"] = namespace_uri
+                if namespace_uri in tag_namespaces:
+                    serialized_element.attrib["xmlns"] = namespace_uri
+                if namespace_uri in prefixed_attr_namespaces:
+                    serialized_element.attrib[f"xmlns:{prefix}"] = namespace_uri
             else:
                 serialized_element.attrib[f"xmlns:{prefix}"] = namespace_uri
 

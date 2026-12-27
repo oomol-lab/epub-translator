@@ -3,6 +3,7 @@ import unittest
 from typing import cast
 from xml.etree.ElementTree import Element, fromstring
 
+from epub_translator.xml.deduplication import deduplicate_ids_in_element
 from epub_translator.xml.xml_like import XMLLikeNode
 
 
@@ -489,6 +490,80 @@ class TestXMLLikeNode(unittest.TestCase):
         ol_elem = cast(Element, parsed.find(f".//{{{xhtml_ns}}}ol"))
         self.assertEqual(ol_elem.get("type"), "a")
         self.assertIsNone(ol_elem.get(f"{{{epub_ns}}}type"))
+
+    def test_deduplicate_xml_id_after_append_block(self):
+        """Regression test: retained xml:id attributes are deduplicated alongside plain id attributes."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <p xml:id="intro">Hello</p>
+  <p id="both" xml:id="both">Both</p>
+  <p id="shared">First</p>
+  <p xml:id="shared">Second</p>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        body = cast(Element, node.element.find(".//body"))
+        intro = body[0]
+        intro_copy = Element(intro.tag, intro.attrib)
+        intro_copy.text = "Bonjour"
+        body.insert(1, intro_copy)
+
+        both = body[2]
+        both_copy = Element(both.tag, both.attrib)
+        both_copy.text = "Tous les deux"
+        body.insert(3, both_copy)
+
+        deduplicate_ids_in_element(node.element)
+
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        xml_id_key = "{http://www.w3.org/XML/1998/namespace}id"
+        paragraphs = parsed.findall(f".//{{{xhtml_ns}}}p")
+        self.assertEqual(len(paragraphs), 6)
+
+        self.assertEqual(paragraphs[0].get(xml_id_key), "intro")
+        self.assertIsNone(paragraphs[0].get("id"))
+        self.assertEqual(paragraphs[1].get(xml_id_key), "intro__translated")
+        self.assertIsNone(paragraphs[1].get("id"))
+
+        self.assertEqual(paragraphs[2].get("id"), "both")
+        self.assertEqual(paragraphs[2].get(xml_id_key), "both")
+        self.assertEqual(paragraphs[3].get("id"), "both__translated")
+        self.assertEqual(paragraphs[3].get(xml_id_key), "both__translated")
+
+        self.assertEqual(paragraphs[4].get("id"), "shared")
+        self.assertEqual(paragraphs[5].get(xml_id_key), "shared__translated")
+
+    def test_root_qualified_attribute_does_not_collide_with_plain_attribute(self):
+        """Regression test: root-namespace attributes keep their prefix and do not collide with plain names."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf"
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:opf="http://www.idpf.org/2007/opf">
+  <metadata>
+    <dc:creator opf:role="aut" role="x">Author Name</dc:creator>
+  </metadata>
+</package>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        self.assertIn('xmlns="http://www.idpf.org/2007/opf"', result)
+        self.assertIn('xmlns:opf="http://www.idpf.org/2007/opf"', result)
+
+        parsed = fromstring(result)
+        dc_ns = "http://purl.org/dc/elements/1.1/"
+        opf_ns = "http://www.idpf.org/2007/opf"
+        creator = cast(Element, parsed.find(f".//{{{dc_ns}}}creator"))
+        self.assertEqual(creator.get(f"{{{opf_ns}}}role"), "aut")
+        self.assertEqual(creator.get("role"), "x")
 
 
 if __name__ == "__main__":
