@@ -6,7 +6,7 @@ from typing import IO
 from xml.etree.ElementTree import Element, fromstring, tostring
 
 from .self_closing import self_close_void_elements, unclose_void_elements
-from .xml import iter_with_stack
+from .xml import clone_element, iter_with_stack
 
 _XML_NAMESPACE_URI = "http://www.w3.org/XML/1998/namespace"
 
@@ -18,6 +18,7 @@ _COMMON_NAMESPACES = {
     "http://www.daisy.org/z3986/2005/ncx/": "ncx",
     "http://www.idpf.org/2007/opf": "opf",
     "http://www.w3.org/2000/svg": "svg",
+    "http://www.w3.org/1999/xlink": "xlink",
     "urn:oasis:names:tc:opendocument:xmlns:container": "container",
     "http://www.w3.org/XML/1998/namespace": "xml",  # Reserved XML namespace
 }
@@ -35,25 +36,6 @@ _NAMESPACE_IN_TAG = re.compile(r"\{([^}]+)\}")
 _HTML_NAMED_ENTITY_PATTERN = re.compile(r"&([A-Za-z][A-Za-z0-9]+);")
 _XML_PREDEFINED_ENTITIES = {"amp", "lt", "gt", "apos", "quot"}
 
-# When an attribute name exists in multiple namespaces (e.g., 'type' in XHTML and EPUB ops),
-# _attr_to_namespace only records ONE namespace per attribute name. During serialization,
-# the global string replacement wrongly adds namespace prefixes to ALL occurrences of that
-# attribute, including ones that should remain unprefixed (e.g., <link type="text/css">).
-#
-# Example problem:
-#   Original file has:
-#     - <link type="text/css">           (no namespace, standard HTML attribute)
-#     - <nav epub:type="toc">             (EPUB ops namespace)
-#   After parsing, _attr_to_namespace records: {'type': 'http://www.idpf.org/2007/ops'}
-#   During serialization, ALL ' type="' get replaced to ' epub:type="', breaking <link>
-#
-# This workaround fixes specific known cases where HTML standard attributes should not
-# be prefixed, even if the same attribute name appears with a namespace elsewhere.
-_STANDARD_HTML_ATTRS = (
-    (re.compile(r'<link([^>]*?) epub:type="'), r'<link\1 type="'),  # <link type="...">
-    (re.compile(r'<link([^>]*?) epub:rel="'), r'<link\1 rel="'),  # <link rel="...">
-)
-
 
 class XMLLikeNode:
     def __init__(self, file: IO[bytes], is_html_like: bool = False) -> None:
@@ -64,7 +46,6 @@ class XMLLikeNode:
         self._header, xml_content = self._extract_header(content)
         self._namespaces: dict[str, str] = {}
         self._tag_to_namespace: dict[str, str] = {}
-        self._attr_to_namespace: dict[str, str] = {}
 
         try:
             # 不必判断类型，这是一个防御性极强的函数，可做到 shit >> XML
@@ -143,14 +124,19 @@ class XMLLikeNode:
             return header, xml_content
         return "", content
 
+    def _register_namespace(self, namespace_uri: str) -> str:
+        prefix = self._namespaces.get(namespace_uri)
+        if prefix is None:
+            prefix = _COMMON_NAMESPACES.get(namespace_uri, f"ns{len(self._namespaces)}")
+            self._namespaces[namespace_uri] = prefix
+        return prefix
+
     def _extract_and_clean_namespaces(self, element: Element) -> Element:
         for _, elem in iter_with_stack(element):
             match = _NAMESPACE_IN_TAG.match(elem.tag)
             if match:
                 namespace_uri = match.group(1)
-                if namespace_uri not in self._namespaces:
-                    prefix = _COMMON_NAMESPACES.get(namespace_uri, f"ns{len(self._namespaces)}")
-                    self._namespaces[namespace_uri] = prefix
+                self._register_namespace(namespace_uri)
 
                 tag_name = elem.tag[len(match.group(0)) :]
 
@@ -168,66 +154,62 @@ class XMLLikeNode:
                 # Clean: remove namespace URI completely
                 elem.tag = tag_name
 
-            for attr_key in list(elem.attrib.keys()):
+            for attr_key in elem.attrib:
+                match = _NAMESPACE_IN_TAG.match(attr_key)
+                if match:
+                    self._register_namespace(match.group(1))
+        return element
+
+    def _restore_attribute_namespaces(self, element: Element) -> set[str]:
+        prefixed_attr_namespaces: set[str] = set()
+        for _, elem in iter_with_stack(element):
+            if not elem.attrib:
+                continue
+            restored_attrib: dict[str, str] = {}
+            for attr_key, attr_value in elem.attrib.items():
                 match = _NAMESPACE_IN_TAG.match(attr_key)
                 if match:
                     namespace_uri = match.group(1)
-                    if namespace_uri not in self._namespaces:
-                        prefix = _COMMON_NAMESPACES.get(namespace_uri, f"ns{len(self._namespaces)}")
-                        self._namespaces[namespace_uri] = prefix
-
                     attr_name = attr_key[len(match.group(0)) :]
-                    attr_value = elem.attrib.pop(attr_key)
-
-                    # Record attr -> namespace mapping (warn if conflict)
-                    if attr_name in self._attr_to_namespace and self._attr_to_namespace[attr_name] != namespace_uri:
-                        warnings.warn(
-                            f"Attribute '{attr_name}' has multiple namespaces: "
-                            f"{self._attr_to_namespace[attr_name]} and {namespace_uri}. "
-                            f"Using the first one.",
-                            stacklevel=2,
-                        )
-                    else:
-                        self._attr_to_namespace[attr_name] = namespace_uri
-
-                    # Clean: remove namespace URI completely
-                    elem.attrib[attr_name] = attr_value
-        return element
+                    prefix = self._register_namespace(namespace_uri)
+                    restored_key = f"{prefix}:{attr_name}"
+                    if namespace_uri != _XML_NAMESPACE_URI:
+                        prefixed_attr_namespaces.add(namespace_uri)
+                    restored_attrib[restored_key] = attr_value
+                else:
+                    restored_attrib[attr_key] = attr_value
+            elem.attrib = restored_attrib
+        return prefixed_attr_namespaces
 
     def _serialize_with_namespaces(self, element: Element) -> str:
-        # First, add namespace declarations to root element (before serialization)
+        serialized_element = clone_element(element)
+        prefixed_attr_namespaces = self._restore_attribute_namespaces(serialized_element)
+        tag_namespaces = set(self._tag_to_namespace.values())
+
+        # Add namespace declarations to root element before serialization
         for namespace_uri, prefix in self._namespaces.items():
-            # Skip the reserved xml namespace - it's implicit
+            # Skip the reserved xml namespace, which is implicit
             if namespace_uri == _XML_NAMESPACE_URI:
                 continue
             if namespace_uri in _ROOT_NAMESPACES:
-                element.attrib["xmlns"] = namespace_uri
+                if namespace_uri in tag_namespaces:
+                    serialized_element.attrib["xmlns"] = namespace_uri
+                if namespace_uri in prefixed_attr_namespaces:
+                    serialized_element.attrib[f"xmlns:{prefix}"] = namespace_uri
             else:
-                element.attrib[f"xmlns:{prefix}"] = namespace_uri
+                serialized_element.attrib[f"xmlns:{prefix}"] = namespace_uri
 
-        # Serialize the element tree as-is (tags are simple names without prefixes)
-        xml_string = tostring(element, encoding="unicode")
+        # Serialize the element tree (attributes already carry per-element prefixes)
+        xml_string = tostring(serialized_element, encoding="unicode")
 
-        # Now restore namespace prefixes in the serialized string
-        # For each tag that should have a namespace prefix, wrap it with the prefix
+        # Restore namespace prefixes for tags that belong to non-root namespaces
         for tag_name, namespace_uri in self._tag_to_namespace.items():
             if namespace_uri not in _ROOT_NAMESPACES:
-                # Get the prefix for this namespace
                 prefix = self._namespaces[namespace_uri]
-                # Replace opening and closing tags
                 xml_string = xml_string.replace(f"<{tag_name} ", f"<{prefix}:{tag_name} ")
                 xml_string = xml_string.replace(f"<{tag_name}>", f"<{prefix}:{tag_name}>")
                 xml_string = xml_string.replace(f"</{tag_name}>", f"</{prefix}:{tag_name}>")
                 xml_string = xml_string.replace(f"<{tag_name}/>", f"<{prefix}:{tag_name}/>")
-
-        for attr_name, namespace_uri in self._attr_to_namespace.items():
-            if namespace_uri not in _ROOT_NAMESPACES:
-                prefix = self._namespaces[namespace_uri]
-                xml_string = xml_string.replace(f' {attr_name}="', f' {prefix}:{attr_name}="')
-
-        # Apply workaround to fix standard HTML attributes (see _STANDARD_HTML_ATTRS comment)
-        for pattern, replacement in _STANDARD_HTML_ATTRS:
-            xml_string = pattern.sub(replacement, xml_string)
 
         return xml_string
 

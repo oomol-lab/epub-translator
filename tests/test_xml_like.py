@@ -1,8 +1,9 @@
 import io
 import unittest
 from typing import cast
-from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import Element, fromstring
 
+from epub_translator.xml.deduplication import deduplicate_ids_in_element
 from epub_translator.xml.xml_like import XMLLikeNode
 
 
@@ -328,6 +329,241 @@ class TestXMLLikeNode(unittest.TestCase):
         input_file = io.BytesIO(original_content)
         with self.assertRaises(ValueError):
             XMLLikeNode(input_file)
+
+    def test_xlink_href_does_not_prefix_plain_html_href(self):
+        """Regression test for issue #154: xlink:href must not turn plain href into a namespaced attribute."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"
+      xmlns:xlink="http://www.w3.org/1999/xlink">
+<head><link href="../Styles/style.css" rel="stylesheet" type="text/css"/></head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800">
+    <image width="600" height="800" xlink:href="../Images/map.jpg"/>
+  </svg>
+  <p>Text<a href="notes.xhtml#n1" epub:type="noteref" id="r1">1</a> more.</p>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        svg_ns = "http://www.w3.org/2000/svg"
+        xlink_ns = "http://www.w3.org/1999/xlink"
+        epub_ns = "http://www.idpf.org/2007/ops"
+
+        link_elem = parsed.find(f".//{{{xhtml_ns}}}link")
+        self.assertIsNotNone(link_elem)
+        link_elem = cast(Element, link_elem)
+        self.assertEqual(link_elem.get("href"), "../Styles/style.css")
+        self.assertIsNone(link_elem.get(f"{{{xlink_ns}}}href"))
+        self.assertEqual(link_elem.get("type"), "text/css")
+        self.assertIsNone(link_elem.get(f"{{{epub_ns}}}type"))
+
+        anchor_elem = parsed.find(f".//{{{xhtml_ns}}}a")
+        self.assertIsNotNone(anchor_elem)
+        anchor_elem = cast(Element, anchor_elem)
+        self.assertEqual(anchor_elem.get("href"), "notes.xhtml#n1")
+        self.assertIsNone(anchor_elem.get(f"{{{xlink_ns}}}href"))
+        self.assertEqual(anchor_elem.get(f"{{{epub_ns}}}type"), "noteref")
+        self.assertIsNone(anchor_elem.get("type"))
+
+        image_elem = parsed.find(f".//{{{svg_ns}}}image")
+        self.assertIsNotNone(image_elem)
+        image_elem = cast(Element, image_elem)
+        self.assertEqual(image_elem.get(f"{{{xlink_ns}}}href"), "../Images/map.jpg")
+        self.assertIsNone(image_elem.get("href"))
+        self.assertIn('xmlns:xlink="http://www.w3.org/1999/xlink"', result)
+        self.assertIn('xlink:href="../Images/map.jpg"', result)
+
+    def test_epub_type_does_not_prefix_plain_ol_type(self):
+        """Regression test for issue #154 comment: epub:type must not turn <ol type="a"> into epub:type."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><link href="style.css" rel="stylesheet" type="text/css"/></head>
+<body epub:type="bodymatter">
+  <section epub:type="chapter">
+    <ol type="a">
+      <li>First item</li>
+      <li>Second item</li>
+    </ol>
+  </section>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        epub_ns = "http://www.idpf.org/2007/ops"
+
+        ol_elem = parsed.find(f".//{{{xhtml_ns}}}ol")
+        self.assertIsNotNone(ol_elem)
+        ol_elem = cast(Element, ol_elem)
+        self.assertEqual(ol_elem.get("type"), "a")
+        self.assertIsNone(ol_elem.get(f"{{{epub_ns}}}type"))
+
+        body_elem = parsed.find(f".//{{{xhtml_ns}}}body")
+        self.assertIsNotNone(body_elem)
+        body_elem = cast(Element, body_elem)
+        self.assertEqual(body_elem.get(f"{{{epub_ns}}}type"), "bodymatter")
+        self.assertIsNone(body_elem.get("type"))
+
+        section_elem = parsed.find(f".//{{{xhtml_ns}}}section")
+        self.assertIsNotNone(section_elem)
+        section_elem = cast(Element, section_elem)
+        self.assertEqual(section_elem.get(f"{{{epub_ns}}}type"), "chapter")
+        self.assertIsNone(section_elem.get("type"))
+
+        link_elem = parsed.find(f".//{{{xhtml_ns}}}link")
+        self.assertIsNotNone(link_elem)
+        link_elem = cast(Element, link_elem)
+        self.assertEqual(link_elem.get("type"), "text/css")
+        self.assertIsNone(link_elem.get(f"{{{epub_ns}}}type"))
+
+    def test_same_element_preserves_prefixed_and_unprefixed_same_local_name(self):
+        """An element with both prefixed and unprefixed attributes sharing a local name keeps all of them."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:a="http://example.com/ns-a"
+      xmlns:b="http://example.com/ns-b"
+      xml:lang="en" lang="en">
+<body>
+  <div a:type="alpha" b:type="beta" type="plain">content</div>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xml_ns = "http://www.w3.org/XML/1998/namespace"
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        ns_a = "http://example.com/ns-a"
+        ns_b = "http://example.com/ns-b"
+
+        self.assertEqual(parsed.get(f"{{{xml_ns}}}lang"), "en")
+        self.assertEqual(parsed.get("lang"), "en")
+
+        div_elem = parsed.find(f".//{{{xhtml_ns}}}div")
+        self.assertIsNotNone(div_elem)
+        div_elem = cast(Element, div_elem)
+        self.assertEqual(div_elem.get(f"{{{ns_a}}}type"), "alpha")
+        self.assertEqual(div_elem.get(f"{{{ns_b}}}type"), "beta")
+        self.assertEqual(div_elem.get("type"), "plain")
+
+    def test_reconstructed_element_preserves_attribute_namespaces_on_save(self):
+        """Rebuilding an element via Element(elem.tag, elem.attrib) preserves per-attribute namespaces."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <p><a href="notes.xhtml#n1" epub:type="noteref">1</a></p>
+  <ol type="a"><li>item</li></ol>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        p_elem = cast(Element, node.element.find(".//p"))
+        old_a = cast(Element, p_elem.find("a"))
+        new_a = Element(old_a.tag, old_a.attrib)
+        new_a.text = "translated"
+        p_elem.remove(old_a)
+        p_elem.append(new_a)
+
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        epub_ns = "http://www.idpf.org/2007/ops"
+
+        a_elem = cast(Element, parsed.find(f".//{{{xhtml_ns}}}a"))
+        self.assertEqual(a_elem.text, "translated")
+        self.assertEqual(a_elem.get("href"), "notes.xhtml#n1")
+        self.assertEqual(a_elem.get(f"{{{epub_ns}}}type"), "noteref")
+
+        ol_elem = cast(Element, parsed.find(f".//{{{xhtml_ns}}}ol"))
+        self.assertEqual(ol_elem.get("type"), "a")
+        self.assertIsNone(ol_elem.get(f"{{{epub_ns}}}type"))
+
+    def test_deduplicate_xml_id_after_append_block(self):
+        """Regression test: retained xml:id attributes are deduplicated alongside plain id attributes."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <p xml:id="intro">Hello</p>
+  <p id="both" xml:id="both">Both</p>
+  <p id="shared">First</p>
+  <p xml:id="shared">Second</p>
+</body></html>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        body = cast(Element, node.element.find(".//body"))
+        intro = body[0]
+        intro_copy = Element(intro.tag, intro.attrib)
+        intro_copy.text = "Bonjour"
+        body.insert(1, intro_copy)
+
+        both = body[2]
+        both_copy = Element(both.tag, both.attrib)
+        both_copy.text = "Tous les deux"
+        body.insert(3, both_copy)
+
+        deduplicate_ids_in_element(node.element)
+
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        parsed = fromstring(result)
+        xhtml_ns = "http://www.w3.org/1999/xhtml"
+        xml_id_key = "{http://www.w3.org/XML/1998/namespace}id"
+        paragraphs = parsed.findall(f".//{{{xhtml_ns}}}p")
+        self.assertEqual(len(paragraphs), 6)
+
+        self.assertEqual(paragraphs[0].get(xml_id_key), "intro")
+        self.assertIsNone(paragraphs[0].get("id"))
+        self.assertEqual(paragraphs[1].get(xml_id_key), "intro__translated")
+        self.assertIsNone(paragraphs[1].get("id"))
+
+        self.assertEqual(paragraphs[2].get("id"), "both")
+        self.assertEqual(paragraphs[2].get(xml_id_key), "both")
+        self.assertEqual(paragraphs[3].get("id"), "both__translated")
+        self.assertEqual(paragraphs[3].get(xml_id_key), "both__translated")
+
+        self.assertEqual(paragraphs[4].get("id"), "shared")
+        self.assertEqual(paragraphs[5].get(xml_id_key), "shared__translated")
+
+    def test_root_qualified_attribute_does_not_collide_with_plain_attribute(self):
+        """Regression test: root-namespace attributes keep their prefix and do not collide with plain names."""
+        original_content = b"""<?xml version="1.0" encoding="utf-8"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf"
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:opf="http://www.idpf.org/2007/opf">
+  <metadata>
+    <dc:creator opf:role="aut" role="x">Author Name</dc:creator>
+  </metadata>
+</package>"""
+
+        node = XMLLikeNode(io.BytesIO(original_content))
+        output_file = io.BytesIO()
+        node.save(output_file)
+        result = output_file.getvalue().decode("utf-8")
+
+        self.assertIn('xmlns="http://www.idpf.org/2007/opf"', result)
+        self.assertIn('xmlns:opf="http://www.idpf.org/2007/opf"', result)
+
+        parsed = fromstring(result)
+        dc_ns = "http://purl.org/dc/elements/1.1/"
+        opf_ns = "http://www.idpf.org/2007/opf"
+        creator = cast(Element, parsed.find(f".//{{{dc_ns}}}creator"))
+        self.assertEqual(creator.get(f"{{{opf_ns}}}role"), "aut")
+        self.assertEqual(creator.get("role"), "x")
 
 
 if __name__ == "__main__":

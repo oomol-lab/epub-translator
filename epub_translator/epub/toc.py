@@ -254,7 +254,7 @@ def _create_nav_point(toc: Toc, ns: str | None, play_order: int) -> Element:
 def _read_nav_toc(root: Element) -> list[Toc]:
     nav_elem = None
     for nav in root.findall(".//nav"):
-        epub_type = nav.get("type")
+        epub_type = nav.get("{http://www.idpf.org/2007/ops}type") or nav.get("type")
         if epub_type == "toc":
             nav_elem = nav
             break
@@ -324,7 +324,7 @@ def _parse_nav_li(li: Element) -> Toc | None:
 def _update_nav_toc(root: Element, toc_list: list[Toc]) -> None:
     nav_elem = None
     for nav in root.findall(".//nav"):
-        epub_type = nav.get("type")
+        epub_type = nav.get("{http://www.idpf.org/2007/ops}type") or nav.get("type")
         if epub_type == "toc":
             nav_elem = nav
             break
